@@ -7,6 +7,7 @@ import com.resumatch.user.UserEntity;
 import jakarta.servlet.http.HttpSession;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -15,13 +16,16 @@ import java.util.Map;
 public class AiController {
 
     private final GeminiService gemini;
+    private final AiService ai;
     private final AuthService authService;
 
-    public AiController(GeminiService gemini, AuthService authService) {
+    public AiController(GeminiService gemini, AiService ai, AuthService authService) {
         this.gemini = gemini;
+        this.ai = ai;
         this.authService = authService;
     }
 
+    /** Existing contract: {description, aiConfigured}. Unchanged shape. */
     @PostMapping("/suggest-description")
     public ApiResponse<Map<String, Object>> suggestDescription(@RequestBody Map<String, Object> body,
                                                                HttpSession session) {
@@ -35,5 +39,21 @@ public class AiController {
         return ApiResponse.ok("ok", Map.of(
                 "description", description,
                 "aiConfigured", gemini.isConfigured()));
+    }
+
+    /**
+     * Provider status for the current deployment. Any logged-in user.
+     * Never returns key material - only provider names and booleans.
+     */
+    @GetMapping("/status")
+    public ApiResponse<Map<String, Object>> status(HttpSession session) {
+        authService.requireUser(session);
+        Map<String, Object> status = new LinkedHashMap<>();
+        status.put("chatProvider", ai.chatProviderName());
+        status.put("chatConfigured", ai.isChatConfigured());
+        status.put("embeddingProvider", ai.embeddingProviderName());
+        status.put("embeddingConfigured", ai.isEmbeddingConfigured());
+        status.put("fallbackEnabled", ai.isFallbackEnabled());
+        return ApiResponse.ok("ok", status);
     }
 }

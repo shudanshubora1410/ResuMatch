@@ -45,10 +45,17 @@ storage/*.txt
 
 # Local config / secrets — copy .env.example to .env and edit
 .env
+.env.*
+!.env.example
 .env.local
+*.env
 application-local.properties
 application-local.yml
 secrets.*
+# Typical key files people accidentally drop in the repo root
+*.key
+keys.txt
+api-keys*
 
 # OS-specific
 .mvn/wrapper/maven-wrapper.jar

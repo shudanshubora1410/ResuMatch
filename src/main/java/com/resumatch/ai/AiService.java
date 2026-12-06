@@ -1,0 +1,227 @@
+package com.resumatch.ai;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * The single entry point every AI feature should call.
+ *
+ * <p>Chat: tries the provider selected by {@code resumatch.ai.chat-provider};
+ * on failure/empty and with {@code resumatch.ai.fallback-enabled=true} it
+ * tries the other chat provider if that one is configured. If nothing works
+ * it returns {@link Optional#empty()} so callers can use their own
+ * deterministic fallback.</p>
+ *
+ * <p>Embeddings: uses {@code resumatch.ai.embedding-provider} and caches
+ * results in memory, keyed by the SHA-256 of the text, to save free-tier
+ * quota. The cache is best-effort and bounded.</p>
+ *
+ * <p>Nothing in here logs prompts/key material — only provider names,
+ * status codes and short error strings (logged by the providers).</p>
+ */
+@Service
+public class AiService {
+
+    public static final String NONE = "none";
+    private static final int MAX_EMBED_CACHE_ENTRIES = 500;
+
+    private static final Logger log = LoggerFactory.getLogger(AiService.class);
+
+    private final Map<String, AiProvider> providers = new LinkedHashMap<>();
+    private final String chatProviderName;
+    private final String embeddingProviderName;
+    private final boolean fallbackEnabled;
+
+    /** SHA-256(text) -> embedding vector. Successful lookups only; bounded size. */
+    private final Map<String, double[]> embeddingCache = new ConcurrentHashMap<>();
+
+    @Autowired
+    public AiService(List<AiProvider> discoveredProviders,
+                     @Value("${resumatch.ai.chat-provider:gemini}") String chatProvider,
+                     @Value("${resumatch.ai.embedding-provider:gemini}") String embeddingProvider,
+                     @Value("${resumatch.ai.fallback-enabled:true}") boolean fallbackEnabled) {
+        for (AiProvider provider : discoveredProviders) {
+            providers.put(provider.name(), provider);
+        }
+        this.chatProviderName = normalize(chatProvider, true);
+        this.embeddingProviderName = normalize(embeddingProvider, false);
+        this.fallbackEnabled = fallbackEnabled;
+        if (NONE.equals(this.chatProviderName)) {
+            log.warn("ai: chat provider disabled by configuration (resumatch.ai.chat-provider=none)");
+        }
+        if (NONE.equals(this.embeddingProviderName)) {
+            log.info("ai: embeddings disabled by configuration");
+        }
+        log.info("ai: chat provider={} (configured={}), embedding provider={} (configured={}), fallback={}",
+                this.chatProviderName, isChatConfigured(),
+                this.embeddingProviderName, isEmbeddingConfigured(), fallbackEnabled);
+    }
+
+    // ------------------------------------------------------------------ chat
+
+    /**
+     * Generate text. Never throws: any provider error becomes an empty result.
+     */
+    public Optional<String> generate(String systemPrompt, String userPrompt, double temperature, int maxTokens) {
+        if (NONE.equals(chatProviderName)) {
+            // Explicitly disabled by configuration: no primary, no fallback.
+            return Optional.empty();
+        }
+        AiProvider primary = providers.get(chatProviderName);
+        if (primary != null && primary.isConfigured()) {
+            Optional<String> out = tryGenerate(primary, systemPrompt, userPrompt, temperature, maxTokens);
+            if (out.isPresent()) {
+                return out;
+            }
+            log.warn("ai: primary chat provider '{}' returned nothing", primary.name());
+        } else {
+            log.warn("ai: chat provider '{}' is not configured", chatProviderName);
+        }
+
+        if (!fallbackEnabled) {
+            return Optional.empty();
+        }
+        for (AiProvider candidate : providers.values()) {
+            if (candidate == primary || !candidate.isConfigured()) {
+                continue;
+            }
+            log.info("ai: falling back to chat provider '{}'", candidate.name());
+            Optional<String> out = tryGenerate(candidate, systemPrompt, userPrompt, temperature, maxTokens);
+            if (out.isPresent()) {
+                return out;
+            }
+            log.warn("ai: fallback chat provider '{}' returned nothing", candidate.name());
+        }
+        return Optional.empty();
+    }
+
+    private Optional<String> tryGenerate(AiProvider provider, String systemPrompt, String userPrompt,
+                                         double temperature, int maxTokens) {
+        try {
+            return provider.generate(systemPrompt, userPrompt, temperature, maxTokens);
+        } catch (RuntimeException e) {
+            log.warn("ai: provider '{}' threw {} — treating as failure",
+                    provider.name(), e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
+    // ------------------------------------------------------------- embeddings
+
+    /**
+     * Embed text, with an in-memory SHA-256-keyed cache. Empty when the
+     * embedding provider is not configured or the upstream call fails.
+     */
+    public Optional<double[]> embed(String text) {
+        AiProvider provider = providers.get(embeddingProviderName);
+        if (provider == null || !provider.isConfigured() || text == null || text.isBlank()) {
+            return Optional.empty();
+        }
+        String key = sha256(text);
+        double[] cached = embeddingCache.get(key);
+        if (cached != null) {
+            return Optional.of(cached.clone());
+        }
+        Optional<double[]> fresh;
+        try {
+            fresh = provider.embed(text);
+        } catch (RuntimeException e) {
+            log.warn("ai: provider '{}' threw {} during embed — treating as failure",
+                    provider.name(), e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+        if (fresh.isEmpty()) {
+            return Optional.empty();
+        }
+        if (embeddingCache.size() >= MAX_EMBED_CACHE_ENTRIES) {
+            // Cheap bounded eviction: free-tier demo workloads reload the cache
+            // at most a handful of times per day, so this is good enough.
+            embeddingCache.clear();
+        }
+        double[] vector = fresh.get();
+        embeddingCache.put(key, vector.clone());
+        return Optional.of(vector.clone());
+    }
+
+    // ----------------------------------------------------------------- status
+
+    /** Name of the chat provider chosen by configuration ({@code gemini}, {@code groq} or {@code none}). */
+    public String chatProviderName() {
+        return chatProviderName;
+    }
+
+    /** True when at least one chat provider has a usable key. */
+    public boolean isChatConfigured() {
+        return providers.values().stream().anyMatch(AiProvider::isConfigured);
+    }
+
+    /** Name of the embedding provider chosen by configuration ({@code gemini} or {@code none}). */
+    public String embeddingProviderName() {
+        return embeddingProviderName;
+    }
+
+    /** True when the selected embedding provider has a usable key. */
+    public boolean isEmbeddingConfigured() {
+        AiProvider p = providers.get(embeddingProviderName);
+        return p != null && p.isConfigured();
+    }
+
+    public boolean isFallbackEnabled() {
+        return fallbackEnabled;
+    }
+
+    int embeddingCacheSize() {
+        return embeddingCache.size();
+    }
+
+    // ----------------------------------------------------------------- helpers
+
+    /**
+     * Lower-cases and validates a provider name.
+     * Chat: gemini | groq | none. Embeddings: gemini | none (groq has none).
+     */
+    private static String normalize(String raw, boolean chat) {
+        String v = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+        if (v.isEmpty()) {
+            return NONE;
+        }
+        if ("gemini".equals(v) || "groq".equals(v)) {
+            if (!chat && "groq".equals(v)) {
+                log.warn("ai: groq has no embeddings API; using 'none' for embedding-provider");
+                return NONE;
+            }
+            return v;
+        }
+        if (!NONE.equals(v)) {
+            log.warn("ai: unknown provider '{}' in configuration; using 'none'", v);
+        }
+        return NONE;
+    }
+
+    static String sha256(String text) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 always available", e);
+        }
+    }
+}

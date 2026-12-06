@@ -1,0 +1,201 @@
+package com.resumatch.ai;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Unit tests for the provider orchestration. No network: every provider here
+ * is an in-memory fake.
+ */
+class AiServiceTest {
+
+    /** Minimal fake provider with controllable behaviour. */
+    private static class FakeProvider implements AiProvider {
+        private final String name;
+        private final boolean configured;
+        private final boolean works;
+        private final String answer;
+        private final double[] vector;
+        final AtomicInteger generateCalls = new AtomicInteger();
+        final AtomicInteger embedCalls = new AtomicInteger();
+
+        FakeProvider(String name, boolean configured, boolean works, String answer, double[] vector) {
+            this.name = name;
+            this.configured = configured;
+            this.works = works;
+            this.answer = answer;
+            this.vector = vector;
+        }
+
+        @Override public String name() { return name; }
+
+        @Override public boolean isConfigured() { return configured; }
+
+        @Override public Optional<String> generate(String s, String u, double t, int m) {
+            generateCalls.incrementAndGet();
+            return works ? Optional.of(answer) : Optional.empty();
+        }
+
+        @Override public Optional<double[]> embed(String text) {
+            embedCalls.incrementAndGet();
+            return works && vector != null ? Optional.of(vector.clone()) : Optional.empty();
+        }
+    }
+
+    /**
+     * AiService looks providers up by name(), so fakes must use the canonical
+     * names "gemini" / "groq" - the same names the real beans report.
+     */
+    private static AiService service(FakeProvider gemini, FakeProvider groq,
+                                     String chat, String embedding, boolean fallback) {
+        return new AiService(java.util.List.of(gemini, groq), chat, embedding, fallback);
+    }
+
+    // a) primary succeeds -> its result is returned
+    @Test
+    void primarySuccessReturnsItsResult() {
+        FakeProvider gemini = new FakeProvider("gemini", true, true, "from-gemini", null);
+        FakeProvider groq = new FakeProvider("groq", true, true, "from-groq", null);
+        AiService ai = service(gemini, groq, "gemini", "gemini", true);
+
+        Optional<String> out = ai.generate("sys", "user", 0.5, 100);
+
+        assertEquals(Optional.of("from-gemini"), out);
+        assertEquals(1, gemini.generateCalls.get());
+        assertEquals(0, groq.generateCalls.get(), "fallback must not be called when primary succeeds");
+    }
+
+    // b) primary fails, fallback enabled and configured -> fallback result returned
+    @Test
+    void primaryFailsFallbackReturnsOtherProvider() {
+        FakeProvider gemini = new FakeProvider("gemini", true, false, "from-gemini", null);
+        FakeProvider groq = new FakeProvider("groq", true, true, "from-groq", null);
+        AiService ai = service(gemini, groq, "gemini", "gemini", true);
+
+        Optional<String> out = ai.generate("sys", "user", 0.5, 100);
+
+        assertEquals(Optional.of("from-groq"), out);
+        assertEquals(1, gemini.generateCalls.get());
+        assertEquals(1, groq.generateCalls.get());
+    }
+
+    // c) primary fails, fallback disabled -> Optional.empty()
+    @Test
+    void primaryFailsFallbackDisabledReturnsEmpty() {
+        FakeProvider gemini = new FakeProvider("gemini", true, false, "from-gemini", null);
+        FakeProvider groq = new FakeProvider("groq", true, true, "from-groq", null);
+        AiService ai = service(gemini, groq, "gemini", "gemini", false);
+
+        Optional<String> out = ai.generate("sys", "user", 0.5, 100);
+
+        assertEquals(Optional.empty(), out);
+        assertEquals(0, groq.generateCalls.get(), "disabled fallback must not be called");
+    }
+
+    // d) nothing configured -> Optional.empty(), no exception
+    @Test
+    void nothingConfiguredReturnsEmptyWithoutThrowing() {
+        FakeProvider gemini = new FakeProvider("gemini", false, false, "", null);
+        FakeProvider groq = new FakeProvider("groq", false, false, "", null);
+        AiService ai = service(gemini, groq, "gemini", "gemini", true);
+
+        Optional<String> out = assertDoesNotThrow(() -> ai.generate("sys", "user", 0.5, 100));
+
+        assertEquals(Optional.empty(), out);
+        assertEquals(0, gemini.generateCalls.get());
+        assertEquals(0, groq.generateCalls.get());
+        assertFalse(ai.isChatConfigured());
+    }
+
+    // d2) provider set to "none" -> nothing is called even with keys present
+    @Test
+    void providerNoneSkipsEverything() {
+        FakeProvider gemini = new FakeProvider("gemini", true, true, "from-gemini", null);
+        FakeProvider groq = new FakeProvider("groq", true, true, "from-groq", null);
+        AiService ai = service(gemini, groq, "none", "none", true);
+
+        assertEquals(Optional.empty(), ai.generate("sys", "user", 0.5, 100));
+        assertEquals(Optional.empty(), ai.embed("hello"));
+        assertEquals(0, gemini.generateCalls.get());
+        assertEquals("none", ai.chatProviderName());
+        assertEquals("none", ai.embeddingProviderName());
+    }
+
+    // d3) a provider that throws is treated as a failure, not an error to callers
+    @Test
+    void providerExceptionIsSwallowedAndFallsBack() {
+        FakeProvider gemini = new FakeProvider("gemini", true, true, "from-gemini", null) {
+            @Override public Optional<String> generate(String s, String u, double t, int m) {
+                throw new IllegalStateException("boom");
+            }
+        };
+        FakeProvider groq = new FakeProvider("groq", true, true, "from-groq", null);
+        AiService ai = service(gemini, groq, "gemini", "gemini", true);
+
+        assertEquals(Optional.of("from-groq"), assertDoesNotThrow(() -> ai.generate("s", "u", 0.5, 100)));
+    }
+
+    // e) embed() cache: same text twice calls the provider once
+    @Test
+    void embedCacheHitsOnSecondCall() {
+        double[] vector = {0.1, 0.2, 0.3};
+        FakeProvider gemini = new FakeProvider("gemini", true, true, "", vector);
+        FakeProvider groq = new FakeProvider("groq", false, false, "", null);
+        AiService ai = service(gemini, groq, "gemini", "gemini", true);
+
+        Optional<double[]> first = ai.embed("Backend Engineer with Java and Spring Boot");
+        Optional<double[]> second = ai.embed("Backend Engineer with Java and Spring Boot");
+
+        assertTrue(first.isPresent());
+        assertTrue(second.isPresent());
+        assertArrayEquals(vector, first.get(), 1e-9);
+        assertArrayEquals(vector, second.get(), 1e-9);
+        assertEquals(1, gemini.embedCalls.get(), "cache should serve the second request");
+        assertEquals(1, ai.embeddingCacheSize());
+
+        // different text -> new upstream call
+        ai.embed("Frontend Engineer with React");
+        assertEquals(2, gemini.embedCalls.get());
+    }
+
+    // e2) embed() is empty when the embedding provider is not configured
+    @Test
+    void embedReturnsEmptyWhenNotConfigured() {
+        FakeProvider gemini = new FakeProvider("gemini", false, false, "", null);
+        FakeProvider groq = new FakeProvider("groq", false, false, "", null);
+        AiService ai = service(gemini, groq, "gemini", "gemini", true);
+
+        assertEquals(Optional.empty(), ai.embed("some text"));
+        assertEquals(0, gemini.embedCalls.get());
+    }
+
+    // e3) groq cannot embed: configured as embedding provider it silently means "none"
+    @Test
+    void groqIsRejectedAsEmbeddingProvider() {
+        FakeProvider gemini = new FakeProvider("gemini", false, false, "", null);
+        FakeProvider groq = new FakeProvider("groq", true, true, "x", new double[]{1});
+        AiService ai = service(gemini, groq, "groq", "groq", true);
+
+        assertEquals("none", ai.embeddingProviderName());
+        assertEquals(Optional.empty(), ai.embed("some text"));
+        assertFalse(ai.isEmbeddingConfigured());
+    }
+
+    // status flags used by /api/ai/status
+    @Test
+    void statusFlagsReflectConfiguration() {
+        FakeProvider gemini = new FakeProvider("gemini", true, true, "g", new double[]{1});
+        FakeProvider groq = new FakeProvider("groq", false, false, "", null);
+        AiService ai = service(gemini, groq, "gemini", "gemini", true);
+
+        assertEquals("gemini", ai.chatProviderName());
+        assertTrue(ai.isChatConfigured());
+        assertEquals("gemini", ai.embeddingProviderName());
+        assertTrue(ai.isEmbeddingConfigured());
+        assertTrue(ai.isFallbackEnabled());
+    }
+}
