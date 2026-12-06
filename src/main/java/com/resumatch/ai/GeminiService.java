@@ -2,6 +2,7 @@ package com.resumatch.ai;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -27,9 +28,13 @@ public class GeminiService {
             + "Output ONLY the job description text, no analysis or commentary before or after.";
 
     private final AiService ai;
+    /** Thinking tokens are billed against this on Gemini 3.x, hence the generous default. */
+    private final int maxOutputTokens;
 
-    public GeminiService(AiService ai) {
+    public GeminiService(AiService ai,
+                         @Value("${resumatch.ai.max-output-tokens:2048}") int maxOutputTokens) {
         this.ai = ai;
+        this.maxOutputTokens = Math.max(1, maxOutputTokens);
     }
 
     /** True when at least one AI chat provider (Gemini or Groq) is configured. */
@@ -47,7 +52,7 @@ public class GeminiService {
         String userPrompt = "Write a job description for a " + safe(title) + " role (" + safe(employmentType) + "). "
                 + "Required skills: " + String.join(", ", skills == null ? List.of() : skills) + ".";
 
-        return ai.generate(SYSTEM_PROMPT, userPrompt, 0.6, 900).orElseGet(() -> {
+        return ai.generate(SYSTEM_PROMPT, userPrompt, 0.6, maxOutputTokens).orElseGet(() -> {
             if (!ai.isChatConfigured()) {
                 log.warn("No AI chat provider configured; returning stub description.");
             } else {

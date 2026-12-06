@@ -16,20 +16,32 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Gemini via the public REST API (v1beta). Pure JDK HttpClient + Jackson.
  *
  * <p>The key is sent in the {@code x-goog-api-key} header, never in the URL,
  * so it cannot leak into proxy/access logs or exception messages.</p>
+ *
+ * <p>On Gemini 3.x thinking models the thinking tokens are billed against
+ * {@code maxOutputTokens}, so a small cap truncates the visible answer
+ * ({@code finishReason=MAX_TOKENS}). We therefore default to a larger cap
+ * ({@code resumatch.ai.max-output-tokens}) and send a low
+ * {@code thinkingConfig.thinkingLevel} so less of that budget goes to
+ * thinking. Truncation is logged as a WARN and the partial text is returned.</p>
  */
 @Component
 public class GeminiProvider implements AiProvider {
 
     /** Production base URL; tests (and OpenAI-compatible proxies) can override it. */
     static final String DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models/";
+
+    /** gemini-3.8-flash supports low, medium and high only - "minimal" is rejected with 400. */
+    private static final Set<String> SUPPORTED_THINKING_LEVELS = Set.of("low", "medium", "high");
 
     private static final Logger log = LoggerFactory.getLogger(GeminiProvider.class);
 
@@ -38,6 +50,9 @@ public class GeminiProvider implements AiProvider {
     private final String embedModel;
     private final int timeoutSeconds;
     private final String baseUrl;
+    private final int maxOutputTokens;
+    /** Already normalised: one of low/medium/high, or "" when thinkingConfig must be omitted. */
+    private final String thinkingLevel;
     private final HttpClient http;
     private final ObjectMapper json;
 
@@ -47,24 +62,30 @@ public class GeminiProvider implements AiProvider {
             @Value("${resumatch.gemini.api-key:}") String legacyApiKey,
             @Value("${resumatch.ai.gemini.chat-model:gemini-3.8-flash}") String chatModel,
             @Value("${resumatch.ai.gemini.embed-model:gemini-embedding-001}") String embedModel,
+            @Value("${resumatch.ai.max-output-tokens:2048}") int maxOutputTokens,
+            @Value("${resumatch.ai.gemini.thinking-level:low}") String thinkingLevel,
             @Value("${resumatch.ai.timeout-seconds:20}") int timeoutSeconds,
             @Value("${resumatch.ai.gemini.base-url:" + DEFAULT_BASE_URL + "}") String baseUrl) {
-        this(resolveKey(apiKey, legacyApiKey), chatModel, embedModel, timeoutSeconds,
-                baseUrl == null || baseUrl.isBlank() ? DEFAULT_BASE_URL : baseUrl.trim());
+        this(resolveKey(apiKey, legacyApiKey), chatModel, embedModel, maxOutputTokens, thinkingLevel,
+                timeoutSeconds, baseUrl == null || baseUrl.isBlank() ? DEFAULT_BASE_URL : baseUrl.trim());
     }
 
     /** Test-only factory: lets unit tests point at a local mock server. */
-    static GeminiProvider forTests(String apiKey, String chatModel, String embedModel,
-                                   int timeoutSeconds, String baseUrl) {
-        return new GeminiProvider(apiKey, chatModel, embedModel, timeoutSeconds, baseUrl);
+    static GeminiProvider forTests(String apiKey, String chatModel, String embedModel, int timeoutSeconds,
+                                   String baseUrl, int maxOutputTokens, String thinkingLevel) {
+        return new GeminiProvider(apiKey, chatModel, embedModel, maxOutputTokens, thinkingLevel,
+                timeoutSeconds, baseUrl);
     }
 
-    private GeminiProvider(String apiKey, String chatModel, String embedModel, int timeoutSeconds, String baseUrl) {
+    private GeminiProvider(String apiKey, String chatModel, String embedModel, int maxOutputTokens,
+                           String thinkingLevel, int timeoutSeconds, String baseUrl) {
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.chatModel = chatModel;
         this.embedModel = embedModel;
         this.timeoutSeconds = Math.max(1, timeoutSeconds);
         this.baseUrl = baseUrl;
+        this.maxOutputTokens = Math.max(1, maxOutputTokens);
+        this.thinkingLevel = normalizeThinkingLevel(thinkingLevel);
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(Math.min(10, this.timeoutSeconds)))
                 .build();
@@ -78,6 +99,22 @@ public class GeminiProvider implements AiProvider {
             return primary;
         }
         return legacyApiKey == null ? "" : legacyApiKey.trim();
+    }
+
+    /**
+     * Blank means "omit thinkingConfig". Unknown values (including "minimal", which
+     * gemini-3.8-flash rejects with 400) are dropped so a bad env var cannot break chat.
+     */
+    private static String normalizeThinkingLevel(String raw) {
+        String v = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+        if (v.isEmpty()) {
+            return "";
+        }
+        if (!SUPPORTED_THINKING_LEVELS.contains(v)) {
+            log.warn("gemini: thinking-level '{}' is not supported (low|medium|high) - omitting thinkingConfig", v);
+            return "";
+        }
+        return v;
     }
 
     @Override
@@ -95,6 +132,9 @@ public class GeminiProvider implements AiProvider {
         if (!isConfigured()) {
             return Optional.empty();
         }
+        // Never exceed the configured cap; callers may ask for less.
+        int effectiveMax = maxTokens > 0 ? Math.min(maxTokens, maxOutputTokens) : maxOutputTokens;
+
         Map<String, Object> request = new LinkedHashMap<>();
         if (systemPrompt != null && !systemPrompt.isBlank()) {
             // Gemini's native system-instruction slot, not a fake user turn.
@@ -104,9 +144,14 @@ public class GeminiProvider implements AiProvider {
         request.put("contents", List.of(Map.of(
                 "role", "user",
                 "parts", List.of(Map.of("text", userPrompt == null ? "" : userPrompt)))));
-        request.put("generationConfig", Map.of(
-                "temperature", clampTemperature(temperature),
-                "maxOutputTokens", Math.max(1, maxTokens)));
+
+        Map<String, Object> generationConfig = new LinkedHashMap<>();
+        generationConfig.put("temperature", clampTemperature(temperature));
+        generationConfig.put("maxOutputTokens", effectiveMax);
+        if (!thinkingLevel.isEmpty()) {
+            generationConfig.put("thinkingConfig", Map.of("thinkingLevel", thinkingLevel));
+        }
+        request.put("generationConfig", generationConfig);
 
         String payload;
         try {
@@ -124,12 +169,19 @@ public class GeminiProvider implements AiProvider {
                         resp.statusCode(), chatModel, bodyError(resp.body()));
                 return Optional.empty();
             }
-            JsonNode text = json.readTree(resp.body())
-                    .path("candidates").path(0).path("content").path("parts").path(0).path("text");
+            JsonNode root = json.readTree(resp.body());
+            String finishReason = root.path("candidates").path(0).path("finishReason").asText("");
+            if ("MAX_TOKENS".equals(finishReason)) {
+                // The visible answer was cut off - thinking tokens consume this budget too.
+                log.warn("gemini: output truncated (provider=gemini, model={}, finishReason={}, "
+                                + "maxOutputTokens={}) - returning partial text; raise resumatch.ai.max-output-tokens",
+                        chatModel, finishReason, effectiveMax);
+            }
+            JsonNode text = root.path("candidates").path(0).path("content").path("parts").path(0).path("text");
             String out = text.isMissingNode() ? "" : text.asText("").trim();
             if (out.isEmpty()) {
                 log.warn("gemini: chat returned no text (model={}, finishReason={})",
-                        chatModel, finishReason(resp.body()));
+                        chatModel, finishReason.isEmpty() ? "unknown" : finishReason);
                 return Optional.empty();
             }
             return Optional.of(out);
@@ -197,14 +249,6 @@ public class GeminiProvider implements AiProvider {
         }
         String oneLine = body.replaceAll("\\s+", " ").trim();
         return oneLine.substring(0, Math.min(200, oneLine.length()));
-    }
-
-    private String finishReason(String body) {
-        try {
-            return json.readTree(body).path("candidates").path(0).path("finishReason").asText("unknown");
-        } catch (Exception e) {
-            return "unknown";
-        }
     }
 
     private String shortError(Exception e) {
