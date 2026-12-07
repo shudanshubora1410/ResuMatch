@@ -26,10 +26,7 @@ ALTER TABLE `company_scores`
   ADD COLUMN `semantic_score` double DEFAULT NULL,
   ADD COLUMN `semantic_available` tinyint(1) DEFAULT NULL;
 
--- Optional backfill: before Phase 2, total_score WAS the rule score, so old
--- rows can be labelled honestly instead of left NULL. Uncomment to run.
---
--- UPDATE `company_scores`
---    SET `rule_score` = `total_score`,
---        `semantic_available` = 0
---  WHERE `rule_score` IS NULL;
+-- No backfill, by design. Rows written before Phase 2 keep rule_score = NULL
+-- and their original total_score: they were scored by the rule engine alone and
+-- rewriting them would invent history. Want a clean slate for a demo? Delete
+-- the data/ directory (H2) and let the app re-seed.

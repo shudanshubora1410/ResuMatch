@@ -51,7 +51,10 @@ public class GeminiProvider implements AiProvider {
     private final String apiKey;
     private final String chatModel;
     private final String embedModel;
+    /** Chat timeout: generation can legitimately take a while. */
     private final int timeoutSeconds;
+    /** Embedding timeout: short, so a hung embedding call cannot stall an apply. */
+    private final int embedTimeoutSeconds;
     private final String baseUrl;
     private final int embedDimensions;
     private final int maxOutputTokens;
@@ -70,9 +73,10 @@ public class GeminiProvider implements AiProvider {
             @Value("${resumatch.ai.max-output-tokens:2048}") int maxOutputTokens,
             @Value("${resumatch.ai.gemini.thinking-level:low}") String thinkingLevel,
             @Value("${resumatch.ai.timeout-seconds:60}") int timeoutSeconds,
+            @Value("${resumatch.ai.embedding-timeout-seconds:15}") int embedTimeoutSeconds,
             @Value("${resumatch.ai.gemini.base-url:" + DEFAULT_BASE_URL + "}") String baseUrl) {
         this(resolveKey(apiKey, legacyApiKey), chatModel, embedModel, embedDimensions, maxOutputTokens,
-                thinkingLevel, timeoutSeconds,
+                thinkingLevel, timeoutSeconds, embedTimeoutSeconds,
                 baseUrl == null || baseUrl.isBlank() ? DEFAULT_BASE_URL : baseUrl.trim());
     }
 
@@ -80,16 +84,26 @@ public class GeminiProvider implements AiProvider {
     public static GeminiProvider forTests(String apiKey, String chatModel, String embedModel, int timeoutSeconds,
                                    String baseUrl, int maxOutputTokens, String thinkingLevel) {
         return new GeminiProvider(apiKey, chatModel, embedModel, 768, maxOutputTokens, thinkingLevel,
-                timeoutSeconds, baseUrl);
+                timeoutSeconds, timeoutSeconds, baseUrl);
+    }
+
+    /** Test-only factory when chat and embedding timeouts must differ. */
+    public static GeminiProvider forTestsWithTimeouts(String apiKey, String chatModel, String embedModel,
+                                   int chatTimeoutSeconds, int embedTimeoutSeconds,
+                                   String baseUrl, int maxOutputTokens, String thinkingLevel) {
+        return new GeminiProvider(apiKey, chatModel, embedModel, 768, maxOutputTokens, thinkingLevel,
+                chatTimeoutSeconds, embedTimeoutSeconds, baseUrl);
     }
 
     private GeminiProvider(String apiKey, String chatModel, String embedModel, int embedDimensions,
-                           int maxOutputTokens, String thinkingLevel, int timeoutSeconds, String baseUrl) {
+                           int maxOutputTokens, String thinkingLevel,
+                           int timeoutSeconds, int embedTimeoutSeconds, String baseUrl) {
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.chatModel = chatModel;
         this.embedModel = embedModel;
         this.embedDimensions = Math.max(1, embedDimensions);
         this.timeoutSeconds = Math.max(1, timeoutSeconds);
+        this.embedTimeoutSeconds = Math.max(1, embedTimeoutSeconds);
         this.baseUrl = baseUrl;
         this.maxOutputTokens = Math.max(1, maxOutputTokens);
         this.thinkingLevel = normalizeThinkingLevel(thinkingLevel);
@@ -170,7 +184,7 @@ public class GeminiProvider implements AiProvider {
 
         URI uri = URI.create(baseUrl + chatModel + ":generateContent");
         try {
-            HttpResponse<String> resp = http.send(request(uri, payload), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> resp = http.send(request(uri, payload, timeoutSeconds), HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() / 100 != 2) {
                 log.warn("gemini: chat failed (status={}, model={}, error={})",
                         resp.statusCode(), chatModel, bodyError(resp.body()));
@@ -222,7 +236,7 @@ public class GeminiProvider implements AiProvider {
 
         URI uri = URI.create(baseUrl + embedModel + ":embedContent");
         try {
-            HttpResponse<String> resp = http.send(request(uri, payload), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> resp = http.send(request(uri, payload, embedTimeoutSeconds), HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() / 100 != 2) {
                 log.warn("gemini: embed failed (status={}, model={}, error={})",
                         resp.statusCode(), embedModel, bodyError(resp.body()));
@@ -275,7 +289,7 @@ public class GeminiProvider implements AiProvider {
 
         URI uri = URI.create(baseUrl + embedModel + ":batchEmbedContents");
         try {
-            HttpResponse<String> resp = http.send(request(uri, payload), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> resp = http.send(request(uri, payload, embedTimeoutSeconds), HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() / 100 != 2) {
                 // 429 / 5xx / bad payload: give up immediately, no retry loop.
                 log.warn("gemini: batch embed failed (status={}, model={}, error={})",
@@ -309,11 +323,11 @@ public class GeminiProvider implements AiProvider {
         }
     }
 
-    private HttpRequest request(URI uri, String body) {
+    private HttpRequest request(URI uri, String body, int timeoutForCall) {
         return HttpRequest.newBuilder(uri)
                 .header("Content-Type", "application/json")
                 .header("x-goog-api-key", apiKey)
-                .timeout(Duration.ofSeconds(timeoutSeconds))
+                .timeout(Duration.ofSeconds(timeoutForCall))
                 .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
                 .build();
     }

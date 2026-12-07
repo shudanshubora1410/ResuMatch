@@ -231,4 +231,51 @@ class AiServiceTest {
         assertTrue(ai.embedBatch(java.util.List.of("a", "b")).isEmpty());
         assertTrue(ai.embedBatch(java.util.List.of()).isPresent());
     }
+
+    // h) the embedding cache is bounded and evicts least-recently-used entries
+    @Test
+    void embeddingCacheIsBoundedLru() {
+        FakeProvider gemini = new FakeProvider("gemini", true, true, "", new double[]{0.1, 0.2});
+        AiService ai = new AiService(java.util.List.of(gemini), "gemini", "gemini", true);
+
+        for (int i = 0; i < AiService.DEFAULT_EMBED_CACHE_ENTRIES + 50; i++) {
+            ai.embed("chunk-" + i);
+        }
+
+        assertEquals(AiService.DEFAULT_EMBED_CACHE_ENTRIES, ai.embeddingCacheSize(),
+                "cache must stop growing at the cap, not grow with every resume");
+    }
+
+    @Test
+    void cacheDropsTheLeastRecentlyUsedEntryNotEverything() {
+        FakeProvider gemini = new FakeProvider("gemini", true, true, "", new double[]{0.1, 0.2});
+        AiService ai = new AiService(java.util.List.of(gemini), "gemini", "gemini", true);
+
+        // Fill to exactly the cap, then touch nothing.
+        for (int i = 0; i < AiService.DEFAULT_EMBED_CACHE_ENTRIES; i++) {
+            ai.embed("chunk-" + i);
+        }
+        int before = gemini.embedCalls.get();
+        // Re-reading the oldest entry must be a cache hit (nothing evicted yet).
+        assertTrue(ai.embed("chunk-0").isPresent());
+        assertEquals(before, gemini.embedCalls.get(), "chunk-0 should still be cached");
+
+        // One more entry overflows by one: only chunk-1 (now the eldest) goes.
+        ai.embed("chunk-overflow");
+        int afterOverflow = gemini.embedCalls.get();
+        assertTrue(ai.embed("chunk-0").isPresent(), "chunk-0 was refreshed and must survive");
+        assertEquals(afterOverflow, gemini.embedCalls.get(), "chunk-0 still cached after eviction");
+    }
+
+    @Test
+    void cacheSizeIsConfigurableAndStartsEmpty() {
+        FakeProvider gemini = new FakeProvider("gemini", true, true, "", new double[]{0.1});
+        AiService small = AiService.forTests(java.util.List.of(gemini), "gemini", "gemini", true, 3);
+
+        assertEquals(0, small.embeddingCacheSize(), "cache starts empty");
+        for (int i = 0; i < 10; i++) {
+            small.embed("text-" + i);
+        }
+        assertEquals(3, small.embeddingCacheSize(), "explicit cap is honoured");
+    }
 }

@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -37,7 +38,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public class AiService {
 
     public static final String NONE = "none";
-    private static final int MAX_EMBED_CACHE_ENTRIES = 500;
+    /** Default embedding-cache size. One entry is a 768-float vector (~6 KB), so ~12 MB. */
+    public static final int DEFAULT_EMBED_CACHE_ENTRIES = 2000;
 
     private static final Logger log = LoggerFactory.getLogger(AiService.class);
 
@@ -46,17 +48,59 @@ public class AiService {
     private final String embeddingProviderName;
     private final boolean fallbackEnabled;
 
-    /** SHA-256(text) -> embedding vector. Successful lookups only; bounded size. */
-    private final Map<String, double[]> embeddingCache = new ConcurrentHashMap<>();
+    /**
+     * SHA-256(text) -> embedding vector. Bounded LRU (access-ordered map): once
+     * the cap is reached the least-recently-used entry is dropped, so a
+     * long-running process cannot grow without limit as new resumes arrive.
+     * Synchronized rather than lock-free on purpose - embedding calls are rare
+     * (one batch per application), so contention is a non-issue and the
+     * eviction order stays exact.
+     */
+    private final Map<String, double[]> embeddingCache;
+    private final int embedCacheEntries;
 
     @Autowired
     public AiService(List<AiProvider> discoveredProviders,
                      @Value("${resumatch.ai.chat-provider:gemini}") String chatProvider,
                      @Value("${resumatch.ai.embedding-provider:gemini}") String embeddingProvider,
-                     @Value("${resumatch.ai.fallback-enabled:true}") boolean fallbackEnabled) {
+                     @Value("${resumatch.ai.fallback-enabled:true}") boolean fallbackEnabled,
+                     @Value("${resumatch.ai.embed-cache-entries:" + DEFAULT_EMBED_CACHE_ENTRIES + "}")
+                     int embedCacheEntries) {
+        this(discoveredProviders, chatProvider, embeddingProvider, fallbackEnabled, embedCacheEntries, true);
+    }
+
+    /** Test/preview hook: same wiring with the default cache size. */
+    public AiService(List<AiProvider> discoveredProviders, String chatProvider, String embeddingProvider,
+                     boolean fallbackEnabled) {
+        this(discoveredProviders, chatProvider, embeddingProvider, fallbackEnabled,
+                DEFAULT_EMBED_CACHE_ENTRIES, true);
+    }
+
+    /**
+     * Test hook with an explicit cache size. A factory, not a constructor: the
+     * @Autowired constructor already has this parameter list, and two constructors
+     * with the same signature is a compile error.
+     */
+    public static AiService forTests(List<AiProvider> discoveredProviders, String chatProvider,
+                                     String embeddingProvider, boolean fallbackEnabled,
+                                     int embedCacheEntries) {
+        return new AiService(discoveredProviders, chatProvider, embeddingProvider, fallbackEnabled,
+                embedCacheEntries, true);
+    }
+
+    private AiService(List<AiProvider> discoveredProviders, String chatProvider, String embeddingProvider,
+                      boolean fallbackEnabled, int embedCacheEntries, boolean markerIgnoredForOverloads) {
         for (AiProvider provider : discoveredProviders) {
             providers.put(provider.name(), provider);
         }
+        this.embedCacheEntries = Math.max(1, embedCacheEntries);
+        this.embeddingCache = Collections.synchronizedMap(
+                new LinkedHashMap<>(16, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<String, double[]> eldest) {
+                        return size() > AiService.this.embedCacheEntries;
+                    }
+                });
         this.chatProviderName = normalize(chatProvider, true);
         this.embeddingProviderName = normalize(embeddingProvider, false);
         this.fallbackEnabled = fallbackEnabled;
@@ -132,9 +176,9 @@ public class AiService {
             return Optional.empty();
         }
         String key = sha256(text);
-        double[] cached = embeddingCache.get(key);
+        double[] cached = cacheGet(key);
         if (cached != null) {
-            return Optional.of(cached.clone());
+            return Optional.of(cached);
         }
         Optional<double[]> fresh;
         try {
@@ -177,7 +221,7 @@ public class AiService {
                 return Optional.empty();
             }
             keys[i] = sha256(text);
-            double[] hit = embeddingCache.get(keys[i]);
+            double[] hit = cacheGet(keys[i]);
             if (hit != null) {
                 resolved[i] = hit;
             } else {
@@ -212,12 +256,22 @@ public class AiService {
         return Optional.of(out);
     }
 
-    /** Evict-and-put; cloning so callers cannot mutate cached state. */
+    /** Store a clone so callers cannot mutate cached state. LRU eviction is automatic. */
     private void cachePut(String key, double[] vector) {
-        if (embeddingCache.size() >= MAX_EMBED_CACHE_ENTRIES) {
-            embeddingCache.clear();
+        synchronized (embeddingCache) {
+            embeddingCache.put(key, vector.clone());
         }
-        embeddingCache.put(key, vector.clone());
+    }
+
+    /**
+     * Read a clone, or null on a miss. Synchronized because this is an
+     * access-ordered map: a plain get() mutates the eviction order.
+     */
+    private double[] cacheGet(String key) {
+        synchronized (embeddingCache) {
+            double[] hit = embeddingCache.get(key);
+            return hit == null ? null : hit.clone();
+        }
     }
 
     // ----------------------------------------------------------------- status
@@ -270,8 +324,11 @@ public class AiService {
         return NONE;
     }
 
+    /** Current number of cached vectors (tests and diagnostics). */
     int embeddingCacheSize() {
-        return embeddingCache.size();
+        synchronized (embeddingCache) {
+            return embeddingCache.size();
+        }
     }
 
     // ----------------------------------------------------------------- helpers

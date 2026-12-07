@@ -74,25 +74,21 @@ Nobody on this project has run this yet — that is why the defaults are flagged
 
 Record the resulting table in this file when you do it.
 
-### 3a. What a hash-based mock measures (not calibration)
+### 3a. Why there is no calibration table here
 
-To exercise every code path offline the repo-independent harness
-`ai-mock/mock_phase2.py` (outside git) serves concept-grouped deterministic
-vectors instead of real embeddings. Measured on the demo resumes:
+There is no `GEMINI_API_KEY` in the development sandbox, and calibrating against
+a mock would be worse than useless: a hand-built fake embedding space has
+whatever geometry its author gave it, so any FLOOR/CEIL derived from it would be
+a number that looks measured but is not. The defaults are therefore marked
+UNCALIBRATED in `SemanticProperties`, the README and here, and calibration is
+left to whoever has a real key (`§3`). Please record the resulting table in this
+file when you do it.
 
-| Case | Raw cosine | Note |
-|---|---|---|
-| Priya's resume vs "Kafka Streaming Lead" job text | 0.544 | matching-ish |
-| `Container Orchestration` vs Priya's resume | 0.457 | evidence present ("Kubernetes") |
-| `Event-Driven Architecture` vs Priya's resume | 0.306 | evidence present ("Kafka-based event pipelines") |
-| `Rust` vs Priya's resume | −0.024 | genuinely absent |
-
-With `SEMANTIC_FLOOR=0.45 / SEMANTIC_CEIL=0.75 / SEMANTIC_SKILL_THRESHOLD=0.30`
-those inputs produce: rule 27.0 → semantic 42.9 → **final 31.8**
-(0.7×27.0 + 0.3×42.9 = 31.8 ✓) with both skills rescued and snippets attached.
-Those are *mock* numbers. They prove the plumbing and the arithmetic; they say
-nothing about where real Gemini cosines sit. **Do not copy them into the
-defaults.**
+What *was* verified offline, against a mock serving the real wire format, is the
+plumbing: request shape, batching, cache reuse, and the fallback contract. Those
+results say nothing about real Gemini cosines and are not used to pick any
+constant — `§3` step 4 tells you to derive FLOOR/CEIL from *your* data, not from
+here.
 
 ---
 
@@ -103,7 +99,7 @@ defaults.**
 | No key / `AI_EMBEDDING_PROVIDER=none` | `available=false`, all semantic fields `null`, `totalScore = ruleScore` |
 | `SEMANTIC_ENABLED=false` | same, and **zero** provider calls attempted |
 | HTTP 429 / 5xx | one WARN `gemini: batch embed failed (status=429, model=...)`, rule fallback, no retry |
-| Request timeout (60 s) | one WARN `HttpTimeoutException`, rule fallback |
+| Embedding timeout (15 s) | one WARN `HttpTimeoutException`, rule fallback. Chat keeps its own 60 s timeout, so a slow job-description generation is not affected |
 | Response with wrong vector count / empty list | treated as failure, rule fallback |
 
 Verified in the acceptance run: 429 → application still saved with
@@ -125,9 +121,15 @@ Re-scoring is free: every text is keyed by SHA-256 in `AiService`, so
   adding 3 skills);
 * applying to the same job again, or viewing scores, never re-embeds.
 
-Cache is in-memory and unbounded within a run; it dies with the process. That is
-deliberate (resume text is not persisted at the provider, and vectors are not
-stored in the DB).
+Cache is a **bounded LRU of 2000 entries** (`AI_EMBED_CACHE_ENTRIES`,
+`AiService.DEFAULT_EMBED_CACHE_ENTRIES`). At 768 floats an entry is ~6 KB of
+payload, so the ceiling is around 12 MB — flat, no matter how many resumes the
+process scores. Past the cap the least-recently-used vector is evicted; a later
+request for it simply re-embeds, which costs quota but never memory. Verified
+with the cap forced to 5: six applications with distinct job texts produced six
+embedding calls (constant, as expected under thrashing) and no memory growth.
+
+The cache is per process and dies with it; vectors are never persisted to the DB.
 
 ---
 
@@ -139,7 +141,8 @@ stored in the DB).
   otherwise Hibernate fails validation on startup.
 * All three columns are nullable on purpose: rows written before Phase 2 keep
   `NULL` and their `total_score` was already the rule score, so old data stays
-  honest. The migration file contains an optional commented-out backfill.
+  honest. There is **no backfill by default** — old rows are left exactly as
+  scored. For a clean demo, delete `data/` and let the seed run again.
 
 ---
 

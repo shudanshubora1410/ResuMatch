@@ -184,17 +184,18 @@ class ProviderHttpTest {
     @Test
     void legacyKeyIsUsedWhenNewPropertyIsBlank() {
         // Public (Spring) constructor: new key, legacy key, chat model, embed model,
-        // embed dimensions, max output tokens, thinking level, timeout, base URL.
+        // embed dimensions, max output tokens, thinking level, chat timeout,
+        // embedding timeout, base URL.
         GeminiProvider legacyOnly = new GeminiProvider("", "legacy-key",
-                "gemini-3.8-flash", "gemini-embedding-001", 768, 2048, "low", 5, "");
+                "gemini-3.8-flash", "gemini-embedding-001", 768, 2048, "low", 5, 5, "");
         assertTrue(legacyOnly.isConfigured(), "resumatch.gemini.api-key must still configure the provider");
 
         GeminiProvider newWins = new GeminiProvider("new-key", "legacy-key",
-                "gemini-3.8-flash", "gemini-embedding-001", 768, 2048, "low", 5, "");
+                "gemini-3.8-flash", "gemini-embedding-001", 768, 2048, "low", 5, 5, "");
         assertTrue(newWins.isConfigured());
 
         GeminiProvider neither = new GeminiProvider("", "",
-                "gemini-3.8-flash", "gemini-embedding-001", 768, 2048, "low", 5, "");
+                "gemini-3.8-flash", "gemini-embedding-001", 768, 2048, "low", 5, 5, "");
         assertFalse(neither.isConfigured());
     }
 
@@ -281,5 +282,58 @@ class ProviderHttpTest {
         String body = lastBody.get("/v1beta/models/gemini-3.8-flash:generateContent").get();
         assertFalse(body.toLowerCase().contains("minimal"), "minimal must never be sent: " + body);
         assertFalse(body.contains("thinkingConfig"), "unknown level must omit thinkingConfig: " + body);
+    }
+
+    @Test
+    void embeddingCallUsesItsOwnShorterTimeout() {
+        // The mock stalls far longer than the embedding timeout but less than the
+        // chat timeout, so this test proves the two are separate. Keep the numbers
+        // small: we want a fast test, not a 15s one.
+        server.createContext("/v1beta/models/stalled:embedContent", exchange -> {
+            try {
+                Thread.sleep(4000);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            byte[] body = "{\"embedding\":{\"values\":[1.0]}}".getBytes();
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        GeminiProvider gemini = GeminiProvider.forTestsWithTimeouts(
+                "k", "gemini-3.8-flash", "stalled", 30 /* chat */, 1 /* embed */,
+                base("/v1beta/models/"), 2048, "low");
+
+        long start = System.currentTimeMillis();
+        Optional<double[]> out = gemini.embed("anything");
+        long ms = System.currentTimeMillis() - start;
+
+        assertTrue(out.isEmpty(), "a stalled embedding call must fail, not hang");
+        assertTrue(ms < 3000, "embedding timeout must be the short one, took " + ms + "ms");
+    }
+
+    @Test
+    void chatStillUsesTheLongerTimeout() {
+        // Same stall, but chat gets the long timeout -> succeeds instead of timing out.
+        server.createContext("/v1beta/models/chatty:generateContent", exchange -> {
+            try {
+                Thread.sleep(1200);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            byte[] body = ("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"slow but fine\"}]},"
+                    + "\"finishReason\":\"STOP\"}]}").getBytes();
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        GeminiProvider gemini = GeminiProvider.forTestsWithTimeouts(
+                "k", "chatty", "gemini-embedding-001", 30 /* chat */, 1 /* embed */,
+                base("/v1beta/models/"), 2048, "low");
+
+        assertEquals(Optional.of("slow but fine"), gemini.generate("s", "u", 0.5, 100),
+                "chat must not be clipped by the embedding timeout");
     }
 }
