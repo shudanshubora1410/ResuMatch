@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -146,14 +147,77 @@ public class AiService {
         if (fresh.isEmpty()) {
             return Optional.empty();
         }
+        double[] vector = fresh.get();
+        cachePut(key, vector);
+        return Optional.of(vector.clone());
+    }
+
+    /**
+     * Embed several texts, reusing the per-text SHA-256 cache. Only the texts
+     * that are not cached yet are sent upstream, and their vectors are cached
+     * on the way back. Returns empty on ANY failure (no retries) so callers
+     * can fall back to their deterministic path.
+     */
+    public Optional<List<double[]>> embedBatch(List<String> texts) {
+        if (texts == null || texts.isEmpty()) {
+            return Optional.of(List.of());
+        }
+        AiProvider provider = providers.get(embeddingProviderName);
+        if (provider == null || !provider.isConfigured()) {
+            return Optional.empty();
+        }
+
+        String[] keys = new String[texts.size()];
+        double[][] resolved = new double[texts.size()][];
+        List<Integer> missingIdx = new ArrayList<>();
+        List<String> missingTexts = new ArrayList<>();
+        for (int i = 0; i < texts.size(); i++) {
+            String text = texts.get(i);
+            if (text == null || text.isBlank()) {
+                return Optional.empty();
+            }
+            keys[i] = sha256(text);
+            double[] hit = embeddingCache.get(keys[i]);
+            if (hit != null) {
+                resolved[i] = hit;
+            } else {
+                missingIdx.add(i);
+                missingTexts.add(text);
+            }
+        }
+        if (!missingTexts.isEmpty()) {
+            Optional<List<double[]>> fresh;
+            try {
+                fresh = provider.embedBatch(missingTexts);
+            } catch (RuntimeException e) {
+                log.warn("ai: provider '{}' threw {} during embedBatch — treating as failure",
+                        provider.name(), e.getClass().getSimpleName());
+                return Optional.empty();
+            }
+            if (fresh.isEmpty() || fresh.get().size() != missingTexts.size()) {
+                return Optional.empty();
+            }
+            List<double[]> vectors = fresh.get();
+            for (int j = 0; j < missingIdx.size(); j++) {
+                double[] vector = vectors.get(j);
+                int idx = missingIdx.get(j);
+                resolved[idx] = vector;
+                cachePut(keys[idx], vector);
+            }
+        }
+        List<double[]> out = new ArrayList<>(resolved.length);
+        for (double[] v : resolved) {
+            out.add(v.clone());
+        }
+        return Optional.of(out);
+    }
+
+    /** Evict-and-put; cloning so callers cannot mutate cached state. */
+    private void cachePut(String key, double[] vector) {
         if (embeddingCache.size() >= MAX_EMBED_CACHE_ENTRIES) {
-            // Cheap bounded eviction: free-tier demo workloads reload the cache
-            // at most a handful of times per day, so this is good enough.
             embeddingCache.clear();
         }
-        double[] vector = fresh.get();
         embeddingCache.put(key, vector.clone());
-        return Optional.of(vector.clone());
     }
 
     // ----------------------------------------------------------------- status
@@ -181,6 +245,29 @@ public class AiService {
 
     public boolean isFallbackEnabled() {
         return fallbackEnabled;
+    }
+
+    /**
+     * Human-readable name of whichever chat provider would actually be tried
+     * first (the configured one if it has a key, else a configured fallback).
+     * Used in score explanations; never exposes a key.
+     */
+    public String activeChatProviderName() {
+        if (NONE.equals(chatProviderName)) {
+            return NONE;
+        }
+        AiProvider primary = providers.get(chatProviderName);
+        if (primary != null && primary.isConfigured()) {
+            return chatProviderName;
+        }
+        if (fallbackEnabled) {
+            for (AiProvider candidate : providers.values()) {
+                if (candidate.isConfigured()) {
+                    return candidate.name();
+                }
+            }
+        }
+        return NONE;
     }
 
     int embeddingCacheSize() {

@@ -43,6 +43,9 @@ public class GeminiProvider implements AiProvider {
     /** gemini-3.8-flash supports low, medium and high only - "minimal" is rejected with 400. */
     private static final Set<String> SUPPORTED_THINKING_LEVELS = Set.of("low", "medium", "high");
 
+    /** Every similarity we compute is text-vs-text, so one task type fits all. */
+    private static final String TASK_TYPE = "SEMANTIC_SIMILARITY";
+
     private static final Logger log = LoggerFactory.getLogger(GeminiProvider.class);
 
     private final String apiKey;
@@ -50,6 +53,7 @@ public class GeminiProvider implements AiProvider {
     private final String embedModel;
     private final int timeoutSeconds;
     private final String baseUrl;
+    private final int embedDimensions;
     private final int maxOutputTokens;
     /** Already normalised: one of low/medium/high, or "" when thinkingConfig must be omitted. */
     private final String thinkingLevel;
@@ -62,26 +66,29 @@ public class GeminiProvider implements AiProvider {
             @Value("${resumatch.gemini.api-key:}") String legacyApiKey,
             @Value("${resumatch.ai.gemini.chat-model:gemini-3.8-flash}") String chatModel,
             @Value("${resumatch.ai.gemini.embed-model:gemini-embedding-001}") String embedModel,
+            @Value("${resumatch.ai.gemini.embed-dimensions:768}") int embedDimensions,
             @Value("${resumatch.ai.max-output-tokens:2048}") int maxOutputTokens,
             @Value("${resumatch.ai.gemini.thinking-level:low}") String thinkingLevel,
-            @Value("${resumatch.ai.timeout-seconds:20}") int timeoutSeconds,
+            @Value("${resumatch.ai.timeout-seconds:60}") int timeoutSeconds,
             @Value("${resumatch.ai.gemini.base-url:" + DEFAULT_BASE_URL + "}") String baseUrl) {
-        this(resolveKey(apiKey, legacyApiKey), chatModel, embedModel, maxOutputTokens, thinkingLevel,
-                timeoutSeconds, baseUrl == null || baseUrl.isBlank() ? DEFAULT_BASE_URL : baseUrl.trim());
+        this(resolveKey(apiKey, legacyApiKey), chatModel, embedModel, embedDimensions, maxOutputTokens,
+                thinkingLevel, timeoutSeconds,
+                baseUrl == null || baseUrl.isBlank() ? DEFAULT_BASE_URL : baseUrl.trim());
     }
 
     /** Test-only factory: lets unit tests point at a local mock server. */
-    static GeminiProvider forTests(String apiKey, String chatModel, String embedModel, int timeoutSeconds,
+    public static GeminiProvider forTests(String apiKey, String chatModel, String embedModel, int timeoutSeconds,
                                    String baseUrl, int maxOutputTokens, String thinkingLevel) {
-        return new GeminiProvider(apiKey, chatModel, embedModel, maxOutputTokens, thinkingLevel,
+        return new GeminiProvider(apiKey, chatModel, embedModel, 768, maxOutputTokens, thinkingLevel,
                 timeoutSeconds, baseUrl);
     }
 
-    private GeminiProvider(String apiKey, String chatModel, String embedModel, int maxOutputTokens,
-                           String thinkingLevel, int timeoutSeconds, String baseUrl) {
+    private GeminiProvider(String apiKey, String chatModel, String embedModel, int embedDimensions,
+                           int maxOutputTokens, String thinkingLevel, int timeoutSeconds, String baseUrl) {
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.chatModel = chatModel;
         this.embedModel = embedModel;
+        this.embedDimensions = Math.max(1, embedDimensions);
         this.timeoutSeconds = Math.max(1, timeoutSeconds);
         this.baseUrl = baseUrl;
         this.maxOutputTokens = Math.max(1, maxOutputTokens);
@@ -191,6 +198,12 @@ public class GeminiProvider implements AiProvider {
         }
     }
 
+    /**
+     * Single-text embedding. {@code taskType=SEMANTIC_SIMILARITY} is what we use
+     * everywhere (resume chunk vs job text vs skill phrase), and
+     * {@code outputDimensionality} keeps vectors small - cosine does not care
+     * about magnitude, so no re-normalisation is needed.
+     */
     @Override
     public Optional<double[]> embed(String text) {
         if (!isConfigured() || text == null || text.isBlank()) {
@@ -198,8 +211,10 @@ public class GeminiProvider implements AiProvider {
         }
         String payload;
         try {
-            payload = json.writeValueAsString(Map.of("content", Map.of(
-                    "parts", List.of(Map.of("text", text)))));
+            payload = json.writeValueAsString(Map.of(
+                    "content", Map.of("parts", List.of(Map.of("text", text))),
+                    "taskType", TASK_TYPE,
+                    "outputDimensionality", embedDimensions));
         } catch (Exception e) {
             log.warn("gemini: could not build embed body: {}", shortError(e));
             return Optional.empty();
@@ -225,6 +240,71 @@ public class GeminiProvider implements AiProvider {
             return Optional.of(vector);
         } catch (Exception e) {
             log.warn("gemini: embed call failed (model={}, error={})", embedModel, shortError(e));
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Real batch endpoint: POST models/{model}:batchEmbedContents with one
+     * request object per text. One HTTP round-trip instead of N, which is why
+     * a new application costs ~2 embedding calls instead of ~12.
+     */
+    @Override
+    public Optional<List<double[]>> embedBatch(List<String> texts) {
+        if (texts == null || texts.isEmpty()) {
+            return Optional.of(List.of());
+        }
+        if (!isConfigured()) {
+            return Optional.empty();
+        }
+        List<Map<String, Object>> requests = new java.util.ArrayList<>(texts.size());
+        for (String text : texts) {
+            requests.add(Map.of(
+                    "model", "models/" + embedModel,
+                    "content", Map.of("parts", List.of(Map.of("text", text == null ? "" : text))),
+                    "taskType", TASK_TYPE,
+                    "outputDimensionality", embedDimensions));
+        }
+        String payload;
+        try {
+            payload = json.writeValueAsString(Map.of("requests", requests));
+        } catch (Exception e) {
+            log.warn("gemini: could not build batch embed body: {}", shortError(e));
+            return Optional.empty();
+        }
+
+        URI uri = URI.create(baseUrl + embedModel + ":batchEmbedContents");
+        try {
+            HttpResponse<String> resp = http.send(request(uri, payload), HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() / 100 != 2) {
+                // 429 / 5xx / bad payload: give up immediately, no retry loop.
+                log.warn("gemini: batch embed failed (status={}, model={}, error={})",
+                        resp.statusCode(), embedModel, bodyError(resp.body()));
+                return Optional.empty();
+            }
+            JsonNode embeddings = json.readTree(resp.body()).path("embeddings");
+            if (!embeddings.isArray() || embeddings.size() != texts.size()) {
+                log.warn("gemini: batch embed returned {}{} vectors for {} texts (model={})",
+                        embeddings.isArray() ? embeddings.size() : "no",
+                        embeddings.isArray() ? "" : "n/a", texts.size(), embedModel);
+                return Optional.empty();
+            }
+            List<double[]> out = new java.util.ArrayList<>(texts.size());
+            for (JsonNode emb : embeddings) {
+                JsonNode values = emb.path("values");
+                if (!values.isArray() || values.isEmpty()) {
+                    log.warn("gemini: batch embed response missing a vector (model={})", embedModel);
+                    return Optional.empty();
+                }
+                double[] vector = new double[values.size()];
+                for (int i = 0; i < vector.length; i++) {
+                    vector[i] = values.get(i).asDouble();
+                }
+                out.add(vector);
+            }
+            return Optional.of(out);
+        } catch (Exception e) {
+            log.warn("gemini: batch embed call failed (model={}, error={})", embedModel, shortError(e));
             return Optional.empty();
         }
     }

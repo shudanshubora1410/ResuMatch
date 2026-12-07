@@ -96,6 +96,12 @@ CREATE TABLE IF NOT EXISTS `company_scores` (
   `nice_to_have_score` double NOT NULL,
   `recommendations_json` longtext COLLATE utf8mb4_unicode_ci,
   `total_score` double NOT NULL,
+  -- Phase 2 hybrid scoring. Nullable: pre-Phase 2 rows have no semantic data.
+  -- For such rows total_score still equals the pure rule score. Existing
+  -- databases need migrations/phase2-company-scores.sql instead.
+  `rule_score` double DEFAULT NULL,
+  `semantic_score` double DEFAULT NULL,
+  `semantic_available` tinyint(1) DEFAULT NULL,
   PRIMARY KEY (`id`),
   -- One score row per application. Without this, the What-if simulator could
   -- insert a second row for the same application and the recruiter's applicant

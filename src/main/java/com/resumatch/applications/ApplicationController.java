@@ -77,7 +77,16 @@ public class ApplicationController {
             m.put("status", a.status.name());
             m.put("appliedAt", a.appliedAt);
             m.put("statusUpdatedAt", a.statusUpdatedAt);
-            m.put("totalScore", cs == null ? null : cs.totalScore);
+            if (cs != null) {
+                putScoreFields(m, cs);
+                m.put("semanticMatches", semanticMatchesOf(cs));
+            } else {
+                m.put("totalScore", null);
+                m.put("ruleScore", null);
+                m.put("semanticScore", null);
+                m.put("semanticAvailable", false);
+                m.put("semanticMatches", List.of());
+            }
             m.put("matchedSkills", cs == null ? null : cs.getMatchedSkills());
             m.put("missingSkills", cs == null ? null : cs.getMissingSkills());
             m.put("recommendations", cs == null ? null : cs.getRecommendations());
@@ -100,7 +109,8 @@ public class ApplicationController {
             m.put("applicationId", a.id);
             m.put("jobId", a.jobId);
             m.put("jobTitle", job == null ? null : job.title);
-            m.put("totalScore", cs.totalScore);
+            putScoreFields(m, cs);
+            m.put("semanticMatches", semanticMatchesOf(cs));
             m.put("mustHaveScore", cs.mustHaveScore);
             m.put("niceToHaveScore", cs.niceToHaveScore);
             m.put("experienceScore", cs.experienceScore);
@@ -148,10 +158,57 @@ public class ApplicationController {
         return ApiResponse.ok(toSimDto(out, job.title));
     }
 
+    /**
+     * Shared serialisation of the Phase 2 fields so every endpoint that returns
+     * a company score exposes the same shape. Null-safe for pre-Phase 2 rows.
+     */
+    private static void putScoreFields(Map<String, Object> m, CompanyScoreEntity cs) {
+        m.put("totalScore", cs.totalScore);
+        m.put("ruleScore", cs.ruleScore == null ? cs.totalScore : cs.ruleScore);
+        m.put("semanticScore", cs.semanticScore);
+        m.put("semanticAvailable", cs.semanticAvailable != null && cs.semanticAvailable);
+    }
+
+    /** Reads the "matches" array out of explanation_json.semantic (display only). */
+    @SuppressWarnings("unchecked")
+    private static List<?> matchesOf(Object semantic) {
+        if (semantic instanceof com.resumatch.semantic.SemanticResult sr) {
+            return sr.available && sr.matches != null ? sr.matches : List.of();
+        }
+        return List.of();
+    }
+
+    private static List<Map<String, Object>> semanticMatchesOf(CompanyScoreEntity cs) {
+        if (cs == null || cs.explanationJson == null || cs.explanationJson.isBlank()) {
+            return List.of();
+        }
+        try {
+            Map<String, Object> exp = new com.fasterxml.jackson.databind.ObjectMapper().readValue(
+                    cs.explanationJson,
+                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+            Object sem = exp.get("semantic");
+            if (!(sem instanceof Map)) {
+                return List.of();
+            }
+            Object matches = ((Map<String, Object>) sem).get("matches");
+            return matches instanceof List ? (List<Map<String, Object>>) matches : List.of();
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
     private Map<String, Object> toSimDto(com.resumatch.ats.CompanyScoreService.ScoreOutput out, String jobTitle) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("jobTitle", jobTitle);
         m.put("total", out.total);
+        m.put("ruleScore", out.ruleScore);
+        m.put("semanticScore", out.semanticScore);
+        m.put("semanticAvailable", out.semanticAvailable);
+        // Same shape as the other endpoints: semanticMatches is always a LIST of
+        // {skill, importance, cosine, snippet}; the full detail (weights, raw
+        // cosine, coverage) stays under "semantic" for the what-if panel.
+        m.put("semanticMatches", matchesOf(out.semantic));
+        m.put("semantic", out.semantic);
         m.put("mustHave", out.mustHave);
         m.put("niceToHave", out.niceToHave);
         m.put("experience", out.experience);

@@ -13,6 +13,12 @@ import com.resumatch.resume.ResumeExtractionEntity;
 import com.resumatch.resume.ResumeExtractionRepository;
 import com.resumatch.resume.ResumeFormatFlagEntity;
 import com.resumatch.resume.ResumeFormatFlagRepository;
+import com.resumatch.semantic.HybridScoreService;
+import com.resumatch.semantic.SemanticMatchService;
+import com.resumatch.semantic.SemanticProperties;
+import com.resumatch.semantic.SemanticResult;
+import com.resumatch.semantic.SkillQuery;
+import com.resumatch.ai.AiService;
 import com.resumatch.skills.AliasIndexService;
 import com.resumatch.user.NotificationRepository;
 import com.resumatch.user.UserEntity;
@@ -38,6 +44,10 @@ public class ApplicationService {
     private final UserRepository userRepo;
     private final EmailService email;
     private final NotificationRepository notificationRepo;
+    private final SemanticMatchService semanticMatchService;
+    private final HybridScoreService hybridScoreService;
+    private final SemanticProperties semanticProperties;
+    private final AiService aiService;
     private final ObjectMapper json = new ObjectMapper();
 
     public ApplicationService(ApplicationRepository appRepo,
@@ -52,7 +62,11 @@ public class ApplicationService {
                               CompanyScoreService companyScoreService,
                               UserRepository userRepo,
                               EmailService email,
-                              NotificationRepository notificationRepo) {
+                              NotificationRepository notificationRepo,
+                              SemanticMatchService semanticMatchService,
+                              HybridScoreService hybridScoreService,
+                              SemanticProperties semanticProperties,
+                              AiService aiService) {
         this.appRepo = appRepo;
         this.historyRepo = historyRepo;
         this.jobRepo = jobRepo;
@@ -66,6 +80,10 @@ public class ApplicationService {
         this.userRepo = userRepo;
         this.email = email;
         this.notificationRepo = notificationRepo;
+        this.semanticMatchService = semanticMatchService;
+        this.hybridScoreService = hybridScoreService;
+        this.semanticProperties = semanticProperties;
+        this.aiService = aiService;
     }
 
     @Transactional
@@ -124,8 +142,151 @@ public class ApplicationService {
         AliasIndex.SkillScan hyp = aliasIndexService.get().scanHypothetical(hypotheticalSkills);
         GeneralScoreEntity gs = generalScoreRepo.findFirstByResumeVersionIdOrderByScoredAtDesc(app.resumeVersionId).orElse(null);
 
-        return companyScoreService.compute(ex, jobSkills, flags, scan, hyp,
+        // 1. Rule score - untouched, and it is what we fall back to.
+        CompanyScoreService.ScoreOutput out = companyScoreService.compute(ex, jobSkills, flags, scan, hyp,
                 gs == null ? null : gs.totalScore);
+        double ruleScore = out.total;
+
+        // 2. Semantic layer. Never throws; unavailable on any embedding problem.
+        SemanticResult semantic = computeSemantic(ex, job, jobSkills, out, hypotheticalSkills);
+
+        // 3. Hybrid blend; identical to ruleScore when semantic is unavailable.
+        HybridScoreService.HybridScore hybrid = hybridScoreService.blend(ruleScore, semantic);
+
+        out.ruleScore = hybrid.ruleScore;
+        out.semanticScore = hybrid.semanticScore;
+        out.semanticAvailable = hybrid.semanticAvailable;
+        out.total = hybrid.finalScore;
+        out.semantic = semantic;
+        out.explanationJson = withSemanticExplanation(out, semantic, hybrid);
+        // recommendationsJson must be written AFTER the semantic lines are added,
+        // otherwise the persisted list would miss them.
+        out.recommendations = withSemanticRecommendations(out, semantic, hybrid);
+        out.recommendationsJson = writeJson(out.recommendations);
+        return out;
+    }
+
+    /**
+     * Runs the semantic matcher, swallowing every failure. The What-if
+     * simulator calls this repeatedly with different hypothetical skills; the
+     * resume chunks / job text / skill phrases are identical between runs, so
+     * {@code AiService.embedBatch} serves them from its SHA-256 cache and no
+     * second embedding request is made (verified by the acceptance run).
+     */
+    private SemanticResult computeSemantic(ResumeExtractionEntity ex, JobPostingEntity job,
+                                           List<JobSkillEntity> jobSkills,
+                                           CompanyScoreService.ScoreOutput ruleOut,
+                                           List<String> hypotheticalSkills) {
+        if (!semanticProperties.isEnabled()) {
+            return SemanticResult.unavailable("disabled");
+        }
+        try {
+            java.util.Set<String> exact = new java.util.HashSet<>();
+            exact.addAll(ruleOut.matchedSkills);
+            exact.addAll(ruleOut.matchedNice);
+            if (hypotheticalSkills != null) {
+                exact.addAll(hypotheticalSkills); // what-if: hypothetical skills count as exact
+            }
+            List<SkillQuery> queries = new ArrayList<>();
+            for (JobSkillEntity js : jobSkills) {
+                queries.add(SkillQuery.of(js.rawSkillText, js.weight, js.importance));
+            }
+            return semanticMatchService.analyse(ex.extractedText, jobText(job, jobSkills), queries, exact);
+        } catch (RuntimeException e) {
+            // Defensive: the matcher is designed not to throw, but a score must
+            // never fail because of it.
+            return SemanticResult.unavailable("error:" + e.getClass().getSimpleName());
+        }
+    }
+
+    /** Title + description + skill names, capped by the matcher itself. */
+    private String jobText(JobPostingEntity job, List<JobSkillEntity> jobSkills) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(job.title == null ? "" : job.title).append('\n');
+        if (job.description != null) {
+            sb.append(job.description).append('\n');
+        }
+        List<String> names = new ArrayList<>();
+        for (JobSkillEntity js : jobSkills) {
+            if (js.rawSkillText != null) {
+                names.add(js.rawSkillText);
+            }
+        }
+        if (!names.isEmpty()) {
+            sb.append("Skills: ").append(String.join(", ", names));
+        }
+        return sb.toString();
+    }
+
+    /** Adds a "semantic" block + hybrid weights to the existing explanation JSON. */
+    @SuppressWarnings("unchecked")
+    private String withSemanticExplanation(CompanyScoreService.ScoreOutput out, SemanticResult semantic,
+                                           HybridScoreService.HybridScore hybrid) {
+        try {
+            Map<String, Object> explanation = json.readValue(
+                    out.explanationJson == null || out.explanationJson.isBlank() ? "{}" : out.explanationJson,
+                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+            Map<String, Object> block = new LinkedHashMap<>();
+            block.put("available", hybrid.semanticAvailable);
+            block.put("ruleScore", hybrid.ruleScore);
+            block.put("hybridScore", hybrid.finalScore);
+            block.put("weights", Map.of(
+                    "hybridWeight", semanticProperties.getHybridWeight(),
+                    "docWeight", semanticProperties.getDocWeight(),
+                    "coverageWeight", semanticProperties.getCoverageWeight(),
+                    "floor", semanticProperties.getFloor(),
+                    "ceil", semanticProperties.getCeil(),
+                    "skillThreshold", semanticProperties.getSkillThreshold(),
+                    "semanticCredit", semanticProperties.getSemanticCredit()));
+            if (semantic != null) {
+                block.put("unavailableReason", semantic.unavailableReason);
+                block.put("docSimilarityRaw", semantic.docSimilarityRaw);
+                block.put("docSimilarityScaled", semantic.docSimilarityScaled);
+                block.put("skillCoverage", semantic.skillCoverage);
+                block.put("semanticScore", semantic.semanticScore);
+                block.put("chatProvider", aiService.activeChatProviderName());
+                block.put("embeddingProvider", aiService.embeddingProviderName());
+                List<Map<String, Object>> matches = new ArrayList<>();
+                for (SemanticResult.SemanticMatch m : semantic.matches == null
+                        ? List.<SemanticResult.SemanticMatch>of() : semantic.matches) {
+                    Map<String, Object> mm = new LinkedHashMap<>();
+                    mm.put("skill", m.skill);
+                    mm.put("importance", m.importance == null ? null : m.importance.name());
+                    mm.put("cosine", Math.round(m.cosine * 1000.0) / 1000.0);
+                    mm.put("snippet", m.snippet);
+                    matches.add(mm);
+                }
+                block.put("matches", matches);
+            }
+            explanation.put("semantic", block);
+            return json.writeValueAsString(explanation);
+        } catch (Exception e) {
+            return out.explanationJson; // never lose the rule explanation over this
+        }
+    }
+
+    /** The two "you probably have this, add the keyword" lines. Display only. */
+    private List<String> withSemanticRecommendations(CompanyScoreService.ScoreOutput out, SemanticResult semantic,
+                                                     HybridScoreService.HybridScore hybrid) {
+        List<String> recs = new ArrayList<>(out.recommendations == null ? List.of() : out.recommendations);
+        if (semantic != null && semantic.available && semantic.matches != null) {
+            for (SemanticResult.SemanticMatch m : semantic.matches) {
+                if (m.skill == null) {
+                    continue;
+                }
+                recs.add("Your resume suggests experience with " + m.skill + " ('" + m.snippet
+                        + "'). Add the exact keyword '" + m.skill + "' so ATS systems can detect it.");
+            }
+        }
+        return recs;
+    }
+
+    private String writeJson(Object value) {
+        try {
+            return json.writeValueAsString(value);
+        } catch (Exception e) {
+            return "[]";
+        }
     }
 
     @Transactional
@@ -139,6 +300,9 @@ public class ApplicationService {
         cs.applicationId = app.id;
         cs.generalScoreId = gs == null ? null : gs.id;
         cs.totalScore = out.total;
+        cs.ruleScore = out.ruleScore;
+        cs.semanticScore = out.semanticScore;
+        cs.semanticAvailable = out.semanticAvailable;
         cs.mustHaveScore = out.mustHave;
         cs.niceToHaveScore = out.niceToHave;
         cs.experienceScore = out.experience;

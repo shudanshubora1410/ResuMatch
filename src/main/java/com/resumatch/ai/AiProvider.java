@@ -1,5 +1,7 @@
 package com.resumatch.ai;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -22,4 +24,26 @@ public interface AiProvider {
 
     /** Text embedding. Providers without embedding support return {@link Optional#empty()}. */
     Optional<double[]> embed(String text);
+
+    /**
+     * Embed several texts in one call. Default implementation loops over
+     * {@link #embed(String)}; providers with a real batch endpoint override it.
+     *
+     * <p>Returns empty when ANY text cannot be embedded — a partial vector list
+     * would silently misalign with the input list.</p>
+     */
+    default Optional<List<double[]>> embedBatch(List<String> texts) {
+        if (texts == null || texts.isEmpty()) {
+            return Optional.of(List.of());
+        }
+        List<double[]> out = new ArrayList<>(texts.size());
+        for (String text : texts) {
+            Optional<double[]> one = embed(text);
+            if (one.isEmpty()) {
+                return Optional.empty();
+            }
+            out.add(one.get());
+        }
+        return Optional.of(out);
+    }
 }

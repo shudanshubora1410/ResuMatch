@@ -96,7 +96,7 @@ Database
 
 ## Scoring formulas
 
-Both are pure rule-based and fully traceable. All weights live in a single file (`ats/AtsWeights.java`) — change them in one place, both services pick them up.
+The general ATS score is pure rule-based. The company-specific score is a **hybrid**: the unchanged rule engine blended with a semantic (embedding) component when an embedding provider is configured. Rule weights live in one file (`ats/AtsWeights.java`); semantic weights live in `semantic/SemanticProperties.java` (`resumatch.semantic.*`).
 
 ### General ATS (out of 100)
 
@@ -119,6 +119,37 @@ Both are pure rule-based and fully traceable. All weights live in a single file 
 | Formatting     |  10 | Deductions for high / medium severity flags |
 
 Every score persists a JSON explanation with matched and missing skills, weights, and top recommendations — the same payload is shown on the seeker's detail panel and the recruiter's applicant dossier.
+
+### Hybrid score (rule + semantic)
+
+The company-specific number above is `ruleScore`. When embeddings are available, ResuMatch also computes `semanticScore` and blends the two:
+
+```
+totalScore = (1 - W) * ruleScore + W * semanticScore      W = 0.30, clamped 0-100, 1 decimal
+semanticScore = DOC_WEIGHT * docSimilarity + COVERAGE_WEIGHT * skillCoverage
+
+docSimilarity  = clamp((cos(resume, job) - FLOOR) / (CEIL - FLOOR)) * 100
+skillCoverage  = sum(weight * credit) / sum(weight) * 100    over ALL must + nice skills
+                 credit = 1.0 exact match | SEMANTIC_CREDIT semantically supported | 0
+```
+
+| Knob            | Env var                   | Default | Meaning |
+|-----------------|---------------------------|--------:|---------|
+| `W`             | `SEMANTIC_HYBRID_WEIGHT`  |  `0.30` | Weight of the semantic score in the final number |
+| `FLOOR`         | `SEMANTIC_FLOOR`          |  `0.55` | Cosine mapped to 0 |
+| `CEIL`          | `SEMANTIC_CEIL`           |  `0.85` | Cosine mapped to 100 |
+| `SKILL_THRESHOLD`| `SEMANTIC_SKILL_THRESHOLD`| `0.65` | Best-chunk cosine a missing skill must beat to count as *semantically supported* |
+| `SEMANTIC_CREDIT`| `SEMANTIC_CREDIT`        |  `0.60` | Coverage credit for a semantically supported skill |
+| `DOC_WEIGHT`    | `SEMANTIC_DOC_WEIGHT`     |  `0.40` | Doc-similarity share of the semantic score |
+| `COVERAGE_WEIGHT`| `SEMANTIC_COVERAGE_WEIGHT`| `0.60` | Skill-coverage share of the semantic score |
+
+How it works, in one paragraph: the resume is split into ~1,200-character chunks on sentence boundaries (max 30 chunks, beginning kept), every chunk is embedded and averaged into one resume vector; the job text (title + description + skill names, capped at 6,000 chars) is embedded separately; cosine between the two is calibrated into `docSimilarity`. For every skill that did **not** match exactly, the best chunk cosine is checked against `SKILL_THRESHOLD` — above it the skill is *semantically supported*, earns partial coverage credit, and the matching chunk is kept as a 140-character snippet for display only ("Your resume suggests experience with X… add the exact keyword"). All embeddings go through a per-text SHA-256 cache, so re-scoring the same resume or running the what-if simulator costs **zero** extra API calls: one new application = one batched embedding request.
+
+**Fallback contract.** If embeddings are unavailable for any reason — no key, `AI_EMBEDDING_PROVIDER=none`, quota error, timeout, malformed response — `semanticAvailable` is `false`, the semantic fields are `null`, and `totalScore` is *exactly* the rule score. No retries: a single WARN line names the provider and status. `SEMANTIC_ENABLED=false` gives the same rule-only behaviour without even attempting a call.
+
+**These defaults are UNCALIBRATED placeholders.** They were chosen so a typical Gemini `SEMANTIC_SIMILARITY` pair lands in a sane band, not from measurement. To calibrate with your own key: score ≥3 clearly matching and ≥3 clearly unrelated resume/job pairs, print the raw cosines (they are in `explanation_json.semantic.docSimilarityRaw`), and set `FLOOR` to roughly the highest non-match cosine and `CEIL` to roughly the lowest match cosine. Then check a few missing skills whose evidence *is* in the resume and set `SKILL_THRESHOLD` between the two clusters. Details and a worked table are in `PHASE2-NOTES.md`.
+
+**Privacy.** Semantic scoring sends resume text and job text to the configured AI provider (Google Gemini by default). Nothing is stored at the provider beyond the request; vectors are not persisted — only the derived scores and short snippets are. Set `AI_EMBEDDING_PROVIDER=none` or `SEMANTIC_ENABLED=false` to keep resume text entirely local; scoring then falls back to the rule engine.
 
 ---
 
@@ -287,7 +318,21 @@ All configuration is externalised via environment variables. **No secrets in sou
 | `DB_PASS`                   | `root`                   | MySQL password                             |
 | `SPRING_PROFILES_ACTIVE`    | `h2`                     | Set to `mysql` to switch database          |
 | `RESUMATCH_STORAGE`         | `${user.dir}/storage`    | Where uploaded files are kept              |
-| `GEMINI_API_KEY`            | (unset)                  | Enables AI description; falls back if unset|
+| `GEMINI_API_KEY`            | (unset)                  | Enables AI description and embeddings; falls back if unset |
+| `GROQ_API_KEY`              | (unset)                  | Chat-only fallback provider (no embeddings)|
+| `AI_CHAT_PROVIDER`          | `gemini`                 | `gemini` \| `groq` \| `none`               |
+| `AI_EMBEDDING_PROVIDER`     | `gemini`                 | `gemini` \| `none` — `none` disables semantic scoring |
+| `GEMINI_EMBED_MODEL`        | `gemini-embedding-001`   | Embedding model                            |
+| `GEMINI_EMBED_DIMENSIONS`   | `768`                    | `outputDimensionality` sent with every embedding request |
+| `AI_TIMEOUT_SECONDS`        | `60`                     | Outbound AI request timeout                |
+| `SEMANTIC_ENABLED`          | `true`                   | Master switch for hybrid scoring           |
+| `SEMANTIC_HYBRID_WEIGHT`    | `0.30`                   | Semantic share of the final score          |
+| `SEMANTIC_FLOOR`            | `0.55`                   | Cosine -> 0 (UNCALIBRATED default)         |
+| `SEMANTIC_CEIL`             | `0.85`                   | Cosine -> 100 (UNCALIBRATED default)       |
+| `SEMANTIC_SKILL_THRESHOLD`  | `0.65`                   | Skill-rescue cosine threshold              |
+| `SEMANTIC_CREDIT`           | `0.60`                   | Coverage credit for a rescued skill        |
+| `SEMANTIC_DOC_WEIGHT`       | `0.40`                   | Doc-similarity share                       |
+| `SEMANTIC_COVERAGE_WEIGHT`  | `0.60`                   | Skill-coverage share                       |
 | `RESUMATCH_AUTO_SEED`       | `false`                  | Seed demo data on boot (cloud deploys)     |
 
 ---

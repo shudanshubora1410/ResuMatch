@@ -198,4 +198,37 @@ class AiServiceTest {
         assertTrue(ai.isEmbeddingConfigured());
         assertTrue(ai.isFallbackEnabled());
     }
+
+    // f) embedBatch: a second call with the same texts spends NO provider quota
+    @Test
+    void embedBatchReusesCacheAndOnlySendsUncachedTexts() {
+        FakeProvider gemini = new FakeProvider("gemini", true, true, "", new double[]{0.5, 0.5});
+        FakeProvider groq = new FakeProvider("groq", false, false, "", null);
+        AiService ai = service(gemini, groq, "gemini", "gemini", true);
+
+        java.util.List<String> texts = java.util.List.of("resume chunk one", "the job text", "Kafka");
+        Optional<java.util.List<double[]>> first = ai.embedBatch(texts);
+        assertTrue(first.isPresent());
+        assertEquals(3, first.get().size());
+        assertEquals(3, gemini.embedCalls.get(), "first call embeds everything");
+
+        Optional<java.util.List<double[]>> second = ai.embedBatch(texts);
+        assertTrue(second.isPresent());
+        assertEquals(3, gemini.embedCalls.get(), "cache hit: provider must not be called again");
+
+        // one new text -> exactly one new upstream embed
+        ai.embedBatch(java.util.List.of("resume chunk one", "a brand new chunk"));
+        assertEquals(4, gemini.embedCalls.get(), "only the uncached text goes upstream");
+    }
+
+    // g) embedBatch: provider failure means empty, not a partial list
+    @Test
+    void embedBatchFailureIsEmpty() {
+        FakeProvider gemini = new FakeProvider("gemini", true, false, "", null);
+        FakeProvider groq = new FakeProvider("groq", false, false, "", null);
+        AiService ai = service(gemini, groq, "gemini", "gemini", true);
+
+        assertTrue(ai.embedBatch(java.util.List.of("a", "b")).isEmpty());
+        assertTrue(ai.embedBatch(java.util.List.of()).isPresent());
+    }
 }

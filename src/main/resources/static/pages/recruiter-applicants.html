@@ -133,7 +133,8 @@
             <div class="name">Seeker #${a.seekerId}<span class="id">applied ${when}</span></div>
             <div class="dossier-score">
               <div class="num ${cls}">${ts == null ? '—' : fmtPct(ts)}</div>
-              <div class="lbl">${ts == null ? 'no score' : 'of 100'}</div>
+              <div class="lbl">${ts == null ? 'no score' : 'final · of 100'}</div>
+              <div class="lbl" style="font-size: 0.72rem; opacity: 0.8;">rule ${a.ruleScore == null ? '—' : fmtPct(a.ruleScore)}${a.semanticAvailable ? ' · sem ' + fmtPct(a.semanticScore) + ' (AI)' : ''}</div>
             </div>
             <div class="dossier-meta"><span class="tag ${a.status}">${a.status.replace('_', ' ')}</span></div>
             <div class="dossier-actions">
@@ -159,7 +160,6 @@
       list.querySelectorAll('select[data-act=status]').forEach(s => {
         s.addEventListener('change', async () => {
           await api.patch('/api/recruiter/applications/' + s.dataset.id + '/status', { status: s.value, notes: '' });
-          load();
         });
       });
     }
@@ -192,9 +192,10 @@
       document.getElementById('drawerBody').innerHTML = `
         <div class="drawer-score">
           <div class="score-ring" style="--pct:${total || 0}; width: 120px; height: 120px;">
-            <div style="text-align:center"><div class="num">${total == null ? '—' : fmtPct(total)}</div><div class="lbl">/ 100</div></div>
+            <div style="text-align:center"><div class="num">${total == null ? '—' : fmtPct(total)}</div><div class="lbl">final / 100</div></div>
           </div>
-          <div style="flex:1;">
+          <div style="flex:1 1 0; min-width:0;">
+            ${scoreSplitHtml(app)}
             <div class="ss-row"><span>Must-have</span><span class="bar"><i style="width:${(exp.mustHave && exp.mustHave.score || 0)/50*100}%"></i></span><span class="val">${fmtPct(exp.mustHave && exp.mustHave.score || 0)} / 50</span></div>
             <div class="ss-row"><span>Nice-to-have</span><span class="bar"><i style="width:${(exp.niceToHave && exp.niceToHave.score || 0)/20*100}%"></i></span><span class="val">${fmtPct(exp.niceToHave && exp.niceToHave.score || 0)} / 20</span></div>
             <div class="ss-row"><span>Experience</span><span class="bar"><i style="width:${(exp.experience && exp.experience.score || 0)/15*100}%"></i></span><span class="val">${fmtPct(exp.experience && exp.experience.score || 0)} / 15</span></div>
@@ -241,6 +242,40 @@
       `;
       document.getElementById('drawer').classList.add('open');
     }
+    // Phase 2: rule / semantic / final with an AI badge, plus the semantic
+    // matches (skill, similarity %, snippet). Reuses existing classes.
+    function scoreSplitHtml(a) {
+      const rule = a.ruleScore == null ? a.totalScore : a.ruleScore;
+      const semScore = a.semanticScore;
+      const avail = !!a.semanticAvailable;
+      const matches = a.semanticMatches || [];
+      const badge = '<span class="chip" style="border-color: var(--accent); color: var(--accent); font-size: 0.66rem; padding: 1px 5px; white-space: nowrap;">AI-assisted</span>';
+      let matchesHtml = '';
+      if (avail && matches.length) {
+        matchesHtml = `
+          <h4 style="margin: 14px 0 8px; font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em;">Semantically supported skills</h4>
+          <div style="display: grid; gap: 6px;">
+            ${matches.map(m => `
+              <div style="font-size: 0.86rem; min-width: 0;">
+                <div style="display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap;">
+                  <span class="chip match">${escapeHtml(m.skill || '')}</span>
+                  <span class="meta" style="font-family: var(--font-mono);">${(Math.round((m.cosine || 0) * 1000) / 10)}% similar</span>
+                </div>
+                <div class="muted" style="margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(m.snippet || '')}">${escapeHtml(m.snippet || '')}</div>
+              </div>`).join('')}
+          </div>`;
+      }
+      return `
+        <div class="sub-score-list" style="margin: 0 0 10px;">
+          <div class="ss-row" style="grid-template-columns: auto 1fr 46px; column-gap: 10px;"><span>Rule</span><span class="bar"><i style="width:${Math.max(0, Math.min(100, rule || 0))}%"></i></span><span class="val">${rule == null ? '—' : fmtPct(rule)}</span></div>
+          <div class="ss-row" style="grid-template-columns: auto 1fr 46px; column-gap: 10px;"><span style="white-space:nowrap;">Semantic ${badge}</span><span class="bar"><i style="width:${avail ? Math.max(0, Math.min(100, semScore || 0)) : 0}%; background: var(--accent);"></i></span><span class="val">${avail ? fmtPct(semScore) : '—'}</span></div>
+          <div class="ss-row" style="grid-template-columns: auto 1fr 46px; column-gap: 10px;"><span>Final</span><span class="bar"><i style="width:${Math.max(0, Math.min(100, a.totalScore || 0))}%"></i></span><span class="val">${a.totalScore == null ? '—' : fmtPct(a.totalScore)}</span></div>
+        </div>
+        ${!avail ? '<p class="meta" style="margin: 0 0 8px;">Semantic analysis unavailable — showing rule-based score only.</p>' : ''}
+        ${matchesHtml}
+      `;
+    }
+
     load();
   </script>
 </body>

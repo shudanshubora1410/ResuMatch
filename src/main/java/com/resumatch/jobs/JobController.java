@@ -129,6 +129,10 @@ public class JobController {
             m.put("appliedAt", a.appliedAt);
             m.put("resumeVersionId", a.resumeVersionId);
             m.put("totalScore", ts);
+            m.put("ruleScore", cs == null ? null : (cs.ruleScore == null ? cs.totalScore : cs.ruleScore));
+            m.put("semanticScore", cs == null ? null : cs.semanticScore);
+            m.put("semanticAvailable", cs != null && cs.semanticAvailable != null && cs.semanticAvailable);
+            m.put("semanticMatches", semanticMatchesOf(cs));
             m.put("matchedSkills", cs == null ? null : cs.getMatchedSkills());
             m.put("missingSkills", cs == null ? null : cs.getMissingSkills());
             m.put("recommendations", cs == null ? null : cs.getRecommendations());
@@ -157,6 +161,27 @@ public class JobController {
             });
         }
         return ApiResponse.ok(out);
+    }
+
+    /** Display-only: the semantic matches stored inside explanation_json. */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> semanticMatchesOf(CompanyScoreEntity cs) {
+        if (cs == null || cs.explanationJson == null || cs.explanationJson.isBlank()) {
+            return List.of();
+        }
+        try {
+            Map<String, Object> exp = new com.fasterxml.jackson.databind.ObjectMapper().readValue(
+                    cs.explanationJson,
+                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+            Object sem = exp.get("semantic");
+            if (!(sem instanceof Map)) {
+                return List.of();
+            }
+            Object matches = ((Map<String, Object>) sem).get("matches");
+            return matches instanceof List ? (List<Map<String, Object>>) matches : List.of();
+        } catch (Exception e) {
+            return List.of();
+        }
     }
 
     @GetMapping("/{jobId}/analytics")

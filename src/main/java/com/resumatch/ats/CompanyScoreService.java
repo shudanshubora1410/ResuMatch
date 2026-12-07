@@ -184,5 +184,17 @@ public class CompanyScoreService {
         public double total, mustHave, niceToHave, experience, education, formatting;
         public List<String> matchedSkills, matchedNice, missingSkills, missingNice, recommendations;
         public String explanationJson, matchedSkillsJson, missingSkillsJson, recommendationsJson;
+
+        // ---- Phase 2 hybrid fields (filled in by ApplicationService) ----
+        // Left null/false by the rule engine itself, so CompanyScoreService
+        // stays exactly the pure, explainable engine it was.
+        /** The pure rule score. Null means "same as total" (rule-only run). */
+        public Double ruleScore;
+        /** Semantic sub-score; null when embeddings were unavailable. */
+        public Double semanticScore;
+        /** True only when a semantic score contributed to {@link #total}. */
+        public boolean semanticAvailable;
+        /** Full semantic detail for the explanation JSON / API. */
+        public Object semantic;
     }
 }

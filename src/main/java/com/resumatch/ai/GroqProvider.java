@@ -42,7 +42,7 @@ public class GroqProvider implements AiProvider {
     public GroqProvider(
             @Value("${resumatch.ai.groq.api-key:}") String apiKey,
             @Value("${resumatch.ai.groq.model:openai/gpt-oss-120b}") String model,
-            @Value("${resumatch.ai.timeout-seconds:20}") int timeoutSeconds,
+            @Value("${resumatch.ai.timeout-seconds:60}") int timeoutSeconds,
             @Value("${resumatch.ai.groq.base-url:" + DEFAULT_CHAT_URL + "}") String baseUrl) {
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.model = model;
@@ -58,7 +58,7 @@ public class GroqProvider implements AiProvider {
     }
 
     /** Test-only factory: lets unit tests point at a local mock server. */
-    static GroqProvider forTests(String apiKey, String model, int timeoutSeconds, String chatUrl) {
+    public static GroqProvider forTests(String apiKey, String model, int timeoutSeconds, String chatUrl) {
         return new GroqProvider(apiKey, model, timeoutSeconds, chatUrl, true);
     }
 

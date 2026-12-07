@@ -100,6 +100,7 @@
       const verdict = total >= 80 ? 'Strong match' : total >= 60 ? 'Decent match' : total >= 40 ? 'Weak match' : 'Poor match';
       const cls = total >= 80 ? 'high' : total >= 50 ? 'mid' : 'low';
 
+      const sem = scoreSplitHtml(s);
       document.getElementById('scoreDetail').innerHTML = `
         <div class="toolbar" style="margin-bottom: 8px;">
           <div>
@@ -109,9 +110,11 @@
           <div class="spacer"></div>
           <div style="text-align: right;">
             <div style="font-family: var(--font-serif); font-size: 3rem; line-height: 1; color: var(--${cls === 'high' ? 'primary' : cls === 'mid' ? 'warn' : 'danger'});">${fmtPct(total)}</div>
-            <div class="meta">of 100</div>
+            <div class="meta">final score · of 100</div>
           </div>
         </div>
+
+        ${sem}
 
         <div class="sub-score-list" style="margin: 20px 0 0;">
           <div class="ss-row"><span>Must-have</span><span class="bar"><i style="width:${(exp.mustHave && exp.mustHave.score || 0)/50*100}%"></i></span><span class="val">${fmtPct(exp.mustHave && exp.mustHave.score || 0)} / 50</span></div>
@@ -155,10 +158,56 @@
         document.getElementById('hypoResult').innerHTML = `
           <div style="display: flex; align-items: center; gap: 20px;">
             <div class="num">${fmtPct(r.data.total)} <span style="color: var(--muted); font-size: 1rem;">/ 100</span></div>
-            <div class="muted" style="font-size: 0.88rem;">Projected if you added <b>${escapeHtml(inp)}</b>. Must-have ${fmtPct(r.data.mustHave)} · Nice ${fmtPct(r.data.niceToHave)}</div>
+            <div class="muted" style="font-size: 0.88rem;">Projected if you added <b>${escapeHtml(inp)}</b>. Must-have ${fmtPct(r.data.mustHave)} · Nice ${fmtPct(r.data.niceToHave)}${r.data.semanticAvailable ? ' · Semantic score ' + fmtPct(r.data.semanticScore) + ' (AI-assisted)' : ''}</div>
           </div>
         `;
       });
+    }
+
+    // Phase 2: three numbers + AI badge + semantic matches. Reuses existing
+    // .ss-row / .chip / .meta classes only - no layout redesign.
+    function scoreSplitHtml(s) {
+      const rule = s.ruleScore == null ? s.totalScore : s.ruleScore;
+      const semScore = s.semanticScore;
+      const avail = !!s.semanticAvailable;
+      const matches = s.semanticMatches || [];
+      const badge = '<span class="chip" style="border-color: var(--accent); color: var(--accent); font-size: 0.7rem; padding: 1px 6px;">AI-assisted</span>';
+      let matchesHtml = '';
+      if (avail && matches.length) {
+        matchesHtml = `
+          <h4 style="font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; margin: 16px 0 8px;">Semantically supported skills</h4>
+          <div style="display: grid; gap: 6px;">
+            ${matches.map(m => `
+              <div style="font-size: 0.86rem; min-width: 0;">
+                <div style="display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap;">
+                  <span class="chip match">${escapeHtml(m.skill || '')}</span>
+                  <span class="meta" style="font-family: var(--font-mono);">${(Math.round((m.cosine || 0) * 1000) / 10)}% similar</span>
+                </div>
+                <div class="muted" style="margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(m.snippet || '')}">${escapeHtml(m.snippet || '')}</div>
+              </div>`).join('')}
+          </div>`;
+      }
+      return `
+        <div class="sub-score-list" style="margin: 16px 0 0;">
+          <div class="ss-row">
+            <span>Rule score</span>
+            <span class="bar"><i style="width:${Math.max(0, Math.min(100, rule))}%"></i></span>
+            <span class="val">${fmtPct(rule)} / 100</span>
+          </div>
+          <div class="ss-row">
+            <span>Semantic ${badge}</span>
+            <span class="bar"><i style="width:${avail ? Math.max(0, Math.min(100, semScore || 0)) : 0}%; background: var(--accent);"></i></span>
+            <span class="val">${avail ? fmtPct(semScore) + ' / 100' : '—'}</span>
+          </div>
+          <div class="ss-row">
+            <span>Final (hybrid)</span>
+            <span class="bar"><i style="width:${Math.max(0, Math.min(100, s.totalScore || 0))}%"></i></span>
+            <span class="val">${fmtPct(s.totalScore)} / 100</span>
+          </div>
+        </div>
+        ${!avail ? '<p class="meta" style="margin: 10px 0 0;">Semantic analysis unavailable — showing rule-based score only.</p>' : ''}
+        ${matchesHtml}
+      `;
     }
 
     async function loadSkillsGap() {

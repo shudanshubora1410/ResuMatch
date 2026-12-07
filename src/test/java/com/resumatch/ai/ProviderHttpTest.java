@@ -184,17 +184,17 @@ class ProviderHttpTest {
     @Test
     void legacyKeyIsUsedWhenNewPropertyIsBlank() {
         // Public (Spring) constructor: new key, legacy key, chat model, embed model,
-        // max output tokens, thinking level, timeout, base URL.
+        // embed dimensions, max output tokens, thinking level, timeout, base URL.
         GeminiProvider legacyOnly = new GeminiProvider("", "legacy-key",
-                "gemini-3.8-flash", "gemini-embedding-001", 2048, "low", 5, "");
+                "gemini-3.8-flash", "gemini-embedding-001", 768, 2048, "low", 5, "");
         assertTrue(legacyOnly.isConfigured(), "resumatch.gemini.api-key must still configure the provider");
 
         GeminiProvider newWins = new GeminiProvider("new-key", "legacy-key",
-                "gemini-3.8-flash", "gemini-embedding-001", 2048, "low", 5, "");
+                "gemini-3.8-flash", "gemini-embedding-001", 768, 2048, "low", 5, "");
         assertTrue(newWins.isConfigured());
 
         GeminiProvider neither = new GeminiProvider("", "",
-                "gemini-3.8-flash", "gemini-embedding-001", 2048, "low", 5, "");
+                "gemini-3.8-flash", "gemini-embedding-001", 768, 2048, "low", 5, "");
         assertFalse(neither.isConfigured());
     }
 
