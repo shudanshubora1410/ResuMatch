@@ -31,23 +31,100 @@ Single source of truth: `semantic/SemanticProperties.java`, bound to
 | Constant | Field | Env | Default |
 |---|---|---|---|
 | `W` | `hybridWeight` | `SEMANTIC_HYBRID_WEIGHT` | 0.30 |
-| `FLOOR` | `floor` | `SEMANTIC_FLOOR` | 0.55 |
-| `CEIL` | `ceil` | `SEMANTIC_CEIL` | 0.85 |
-| `SKILL_THRESHOLD` | `skillThreshold` | `SEMANTIC_SKILL_THRESHOLD` | 0.65 |
+| `FLOOR` | `floor` | `SEMANTIC_FLOOR` | 0.70 |
+| `CEIL` | `ceil` | `SEMANTIC_CEIL` | 0.86 |
+| `SKILL_THRESHOLD` | `skillThreshold` | `SEMANTIC_SKILL_THRESHOLD` | 0.78 |
+| `SKILL_MARGIN` | `skillMargin` | `SEMANTIC_SKILL_MARGIN` | 0.05 |
+| query form | `skillQueryTemplate` | `SEMANTIC_SKILL_QUERY_TEMPLATE` | `{skill}` |
 | `SEMANTIC_CREDIT` | `semanticCredit` | `SEMANTIC_CREDIT` | 0.60 |
 | `DOC_WEIGHT` | `docWeight` | `SEMANTIC_DOC_WEIGHT` | 0.40 |
 | `COVERAGE_WEIGHT` | `coverageWeight` | `SEMANTIC_COVERAGE_WEIGHT` | 0.60 |
 | on/off | `enabled` | `SEMANTIC_ENABLED` | true |
 
-**Status of these values: UNCALIBRATED.** They are plausible starting points for
-`gemini-embedding-001` + `SEMANTIC_SIMILARITY` (768 dims), not measurements.
+**Status of these values: PROVISIONAL.** FLOOR/CEIL come from a few real
+`gemini-embedding-001` observations (unrelated pair ≈ 0.71, strong Java pair ≈
+0.835); SKILL_THRESHOLD/SKILL_MARGIN from unrelated skills scoring 0.69–0.74
+against a Java resume. They are deliberately strict, not calibrated.
 The code comments say so, and so does the README.
+
+---
+
+## 2a. Why the matcher changed after real-embedding testing
+
+Three problems showed up the first time this ran against real Gemini
+embeddings. They are recorded because each fix is deliberate and easy to undo by
+accident.
+
+**1. "Baking" was semantically supported by a Java resume.** With
+`SKILL_THRESHOLD=0.65` a skill was rescued on best-chunk cosine alone, and
+unrelated phrases scored 0.69–0.74. Fixed by (a) raising the threshold to 0.78
+and (b) adding the **margin rule**: the best chunk must also beat the *mean*
+chunk cosine by 0.05. A phrase that matches every chunk equally is describing
+"resume-ness", not the skill. On a single-chunk resume the margin is always 0,
+so the threshold is raised by 0.05 instead — see
+`SemanticMatchService.Score#rescued`.
+
+**2. The snippet for all four false positives was the resume header.** The old
+chunker was a fixed 1,200-character window, so the name / email / phone block at
+the top became one chunk and outranked real content. Fixed by stripping contact
+lines (email, phone, URL, `@handle`, "Phone: …" style labels) and the identity
+line before chunking, then grouping whole bullets into 200–450-character
+chunks, preferring summary / experience / projects / skills. Snippets go through
+`TextChunker.snippet`, which strips contact details again and cuts at a word
+boundary at 140 characters.
+
+**3. Document similarity was compressed.** FLOOR 0.55 meant an unrelated
+resume/job pair (raw 0.71) scaled to ~55 and the hybrid came out *higher* than
+the rule score. FLOOR is now 0.70 and CEIL 0.86, so an unrelated pair lands near
+10 and a strong pair near 90. `HybridScoreService` also emits a DEBUG line when
+the hybrid beats the rule score by more than 15 points, which is the signature
+of this failure.
+
+---
+
+## 2b. Calibration workflow
+
+`GET /api/admin/semantic/calibration` exists so these numbers can be derived
+instead of guessed. It is disabled unless `SEMANTIC_CALIBRATION=true` and returns
+404 when off (it should not advertise itself), and requires the ADMIN role.
+
+```bash
+SEMANTIC_CALIBRATION=true GEMINI_API_KEY=... AI_EMBEDDING_PROVIDER=gemini \
+  java -jar target/resumatch.jar
+# log in as admin in a browser, reuse that cookie jar:
+curl -b cookies.txt -s localhost:8080/api/admin/semantic/calibration | jq . > calib.json
+```
+
+What comes back:
+
+| Block | Meaning |
+|---|---|
+| `pairs[]` | every seeker's latest resume × every OPEN job, capped at 60. `docSimilarityRaw` is the number FLOOR/CEIL must bracket; `skills[]` carries `exactMatched`, and `bestChunkCosine` / `meanChunkCosine` / `margin` / `bestChunkSnippet` per query form |
+| `labelled[]` | 20 hand-written cases built from the demo resumes. 10 paraphrases the resume implies (`expected=true`, e.g. "relational database design" for MySQL schema work) and 10 unrelated (`expected=false`, e.g. Baking, Welding, Unity) |
+| `summary[]` | per query form: the threshold `T` that best separates `true` from `false`, and how many of the 20 it gets right |
+
+Reading it:
+
+1. **FLOOR** ≈ the highest `docSimilarityRaw` among pairs that are obviously
+   unrelated (different field), **CEIL** ≈ the lowest among obviously matching
+   pairs. If the two overlap, the corpus is too small; add pairs rather than
+   squeezing the window.
+2. **SKILL_THRESHOLD** from `summary[]`: pick the form with the highest
+   `accuracyAtBest`, then set the threshold at `bestThreshold`. Cross-check
+   against `labelled[]` — every `expected=false` row should sit below it and
+   every `expected=true` row above.
+3. **SKILL_MARGIN**: look at `margin` for the `expected=true` rows. The margin
+   must be smaller than the typical true-positive margin, or real paraphrases
+   stop being rescued.
+4. Re-run and confirm unrelated jobs land 10–30 and strong matches 80–95.
+
+The endpoint reuses the embedding cache, so a second call is nearly free.
 
 ---
 
 ## 3. Calibration procedure (needs a real `GEMINI_API_KEY`)
 
-Nobody on this project has run this yet — that is why the defaults are flagged.
+The procedure below still works by hand; the endpoint above automates steps 2–3.
 
 1. Start the app with a real key:
    ```bash
@@ -74,21 +151,14 @@ Nobody on this project has run this yet — that is why the defaults are flagged
 
 Record the resulting table in this file when you do it.
 
-### 3a. Why there is no calibration table here
+### 3a. What the offline mock can and cannot tell you
 
-There is no `GEMINI_API_KEY` in the development sandbox, and calibrating against
-a mock would be worse than useless: a hand-built fake embedding space has
-whatever geometry its author gave it, so any FLOOR/CEIL derived from it would be
-a number that looks measured but is not. The defaults are therefore marked
-UNCALIBRATED in `SemanticProperties`, the README and here, and calibration is
-left to whoever has a real key (`§3`). Please record the resulting table in this
-file when you do it.
-
-What *was* verified offline, against a mock serving the real wire format, is the
-plumbing: request shape, batching, cache reuse, and the fallback contract. Those
-results say nothing about real Gemini cosines and are not used to pick any
-constant — `§3` step 4 tells you to derive FLOOR/CEIL from *your* data, not from
-here.
+The dev sandbox has no `GEMINI_API_KEY`, so nothing here is a real measurement.
+A mock serving the real wire format verifies plumbing — request shape, one batch
+per application, cache reuse, the fallback contract — but its cosine geometry is
+hand-built, so any threshold derived from it is fiction. That is why the shipped
+values are marked PROVISIONAL and why the calibration endpoint exists: run it on
+a machine with a key and replace them with the numbers it reports.
 
 ---
 

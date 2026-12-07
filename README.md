@@ -136,20 +136,30 @@ skillCoverage  = sum(weight * credit) / sum(weight) * 100    over ALL must + nic
 | Knob            | Env var                   | Default | Meaning |
 |-----------------|---------------------------|--------:|---------|
 | `W`             | `SEMANTIC_HYBRID_WEIGHT`  |  `0.30` | Weight of the semantic score in the final number |
-| `FLOOR`         | `SEMANTIC_FLOOR`          |  `0.55` | Cosine mapped to 0 |
-| `CEIL`          | `SEMANTIC_CEIL`           |  `0.85` | Cosine mapped to 100 |
-| `SKILL_THRESHOLD`| `SEMANTIC_SKILL_THRESHOLD`| `0.65` | Best-chunk cosine a missing skill must beat to count as *semantically supported* |
+| `FLOOR`         | `SEMANTIC_FLOOR`          |  `0.70` | Cosine mapped to 0 (PROVISIONAL) |
+| `CEIL`          | `SEMANTIC_CEIL`           |  `0.86` | Cosine mapped to 100 (PROVISIONAL) |
+| `SKILL_THRESHOLD`| `SEMANTIC_SKILL_THRESHOLD`| `0.78` | Best-chunk cosine a missing skill must beat (PROVISIONAL) |
+| `SKILL_MARGIN`  | `SEMANTIC_SKILL_MARGIN`   |  `0.05` | ...and how far it must beat the *mean* chunk cosine (PROVISIONAL) |
+| query form      | `SEMANTIC_SKILL_QUERY_TEMPLATE` | `{skill}` | Text embedded per skill; alternatives below |
 | `SEMANTIC_CREDIT`| `SEMANTIC_CREDIT`        |  `0.60` | Coverage credit for a semantically supported skill |
 | `DOC_WEIGHT`    | `SEMANTIC_DOC_WEIGHT`     |  `0.40` | Doc-similarity share of the semantic score |
 | `COVERAGE_WEIGHT`| `SEMANTIC_COVERAGE_WEIGHT`| `0.60` | Skill-coverage share of the semantic score |
 
-How it works, in one paragraph: the resume is split into ~1,200-character chunks on sentence boundaries (max 30 chunks, beginning kept), every chunk is embedded and averaged into one resume vector; the job text (title + description + skill names, capped at 6,000 chars) is embedded separately; cosine between the two is calibrated into `docSimilarity`. For every skill that did **not** match exactly, the best chunk cosine is checked against `SKILL_THRESHOLD` — above it the skill is *semantically supported*, earns partial coverage credit, and the matching chunk is kept as a 140-character snippet for display only ("Your resume suggests experience with X… add the exact keyword"). All embeddings go through a per-text SHA-256 cache, so re-scoring the same resume or running the what-if simulator costs **zero** extra API calls: one new application = one batched embedding request. The cache is a **bounded LRU** (`AI_EMBED_CACHE_ENTRIES`, default 2000 ≈ 12 MB): past the cap the least-recently-used vector is dropped, so memory stays flat on a small host even as new resumes arrive. Embeddings use a shorter timeout than chat (`AI_EMBEDDING_TIMEOUT_SECONDS`, default 15 s vs 60 s) because a stalled embedding call sits in the apply path, while job-description generation does not.
+How it works, in one paragraph: contact details, URLs and the name line are stripped, then the resume is chunked into 200–450-character groups of whole bullets/lines (max 30 chunks), preferring the summary / experience / projects / skills sections; every chunk is embedded and averaged into one resume vector, the job text (title + description + skill names, capped at 6,000 chars) is embedded separately, and cosine between the two is calibrated into `docSimilarity`. For every skill that did **not** match exactly, the best chunk cosine must clear `SKILL_THRESHOLD` **and** beat the mean chunk cosine by `SKILL_MARGIN` — only then is the skill *semantically supported*, earning partial coverage credit, with the matching chunk kept as a ≤140-character snippet at a word boundary ("Your resume suggests experience with X… add the exact keyword"). The margin is what stops a phrase that merely sounds resume-shaped from being "found" in every chunk; with a single-chunk resume it cannot discriminate, so the threshold is raised by the same 0.05 instead. All embeddings go through a per-text SHA-256 cache, so re-scoring the same resume or running the what-if simulator costs **zero** extra API calls: one new application = one batched embedding request. The cache is a **bounded LRU** (`AI_EMBED_CACHE_ENTRIES`, default 2000 ≈ 12 MB): past the cap the least-recently-used vector is dropped, so memory stays flat on a small host even as new resumes arrive. Embeddings use a shorter timeout than chat (`AI_EMBEDDING_TIMEOUT_SECONDS`, default 15 s vs 60 s) because a stalled embedding call sits in the apply path, while job-description generation does not.
 
 **Fallback contract.** If embeddings are unavailable for any reason — no key, `AI_EMBEDDING_PROVIDER=none`, quota error, timeout, malformed response — `semanticAvailable` is `false`, the semantic fields are `null`, and `totalScore` is *exactly* the rule score. No retries: a single WARN line names the provider and status. `SEMANTIC_ENABLED=false` gives the same rule-only behaviour without even attempting a call.
 
-**These defaults are UNCALIBRATED placeholders.** They were chosen so a typical Gemini `SEMANTIC_SIMILARITY` pair lands in a sane band, not from measurement — the project has never been run against real Gemini embeddings. Calibrate once on your own machine with a real key: score ≥3 clearly matching and ≥3 clearly unrelated resume/job pairs, print the raw cosines (they are in `explanation_json.semantic.docSimilarityRaw`), and set `FLOOR` to roughly the highest non-match cosine and `CEIL` to roughly the lowest match cosine. Then check a few missing skills whose evidence *is* in the resume and set `SKILL_THRESHOLD` between the two clusters. Details and a worked table are in `PHASE2-NOTES.md`.
+**These defaults are PROVISIONAL.** `FLOOR`/`CEIL` come from a handful of real `gemini-embedding-001` measurements (an unrelated resume/job pair scored ~0.71, a strong Java pair ~0.835) and `SKILL_THRESHOLD`/`SKILL_MARGIN` from the observed 0.69–0.74 band of unrelated skills. They are conservative, not calibrated. To calibrate properly, run the endpoint:
 
-**Privacy.** Semantic scoring sends resume text and job text to the configured AI provider (Google Gemini by default). Nothing is stored at the provider beyond the request; vectors are not persisted — only the derived scores and short snippets are. Set `AI_EMBEDDING_PROVIDER=none` or `SEMANTIC_ENABLED=false` to keep resume text entirely local; scoring then falls back to the rule engine.
+```bash
+SEMANTIC_CALIBRATION=true GEMINI_API_KEY=... java -jar target/resumatch.jar
+# log in as an admin in the same browser session, then:
+curl -b cookies.txt http://localhost:8080/api/admin/semantic/calibration | jq . > calib.json
+```
+
+It returns every seeker's latest resume against every OPEN job (capped at 60 pairs) with `docSimilarityRaw` and, per job skill, `bestChunkCosine` / `meanChunkCosine` / `bestChunkSnippet` for all three query forms — plus 20 labelled cases (10 paraphrases the demo resumes imply, 10 unrelated) and a summary block naming, per query form, the threshold that separates them best and how many cases it gets right. Set `FLOOR` just above the highest unrelated `docSimilarityRaw`, `CEIL` at/just below the lowest strong-match value, and `SKILL_THRESHOLD` between the two skill clusters. Details in `PHASE2-NOTES.md`.
+
+**Privacy.** Semantic scoring sends resume text and job text to the configured AI provider (Google Gemini by default). Nothing is stored at the provider beyond the request; vectors are not persisted — only the derived scores and short snippets are. Set `AI_EMBEDDING_PROVIDER=none` or `SEMANTIC_ENABLED=false` to keep resume text entirely local; scoring then falls back to the rule engine. The calibration endpoint is **off by default** (`SEMANTIC_CALIBRATION=false`) and is ADMIN-only when on: it embeds every resume it can see, so it should never be reachable in normal operation.
 
 ---
 
@@ -329,9 +339,12 @@ All configuration is externalised via environment variables. **No secrets in sou
 | `AI_EMBED_CACHE_ENTRIES`    | `2000`                   | Bounded LRU cache of embedding vectors (~12 MB at 768 dims) |
 | `SEMANTIC_ENABLED`          | `true`                   | Master switch for hybrid scoring           |
 | `SEMANTIC_HYBRID_WEIGHT`    | `0.30`                   | Semantic share of the final score          |
-| `SEMANTIC_FLOOR`            | `0.55`                   | Cosine -> 0 (UNCALIBRATED default)         |
-| `SEMANTIC_CEIL`             | `0.85`                   | Cosine -> 100 (UNCALIBRATED default)       |
-| `SEMANTIC_SKILL_THRESHOLD`  | `0.65`                   | Skill-rescue cosine threshold              |
+| `SEMANTIC_FLOOR`            | `0.70`                   | Cosine -> 0 (PROVISIONAL)                  |
+| `SEMANTIC_CEIL`             | `0.86`                   | Cosine -> 100 (PROVISIONAL)                |
+| `SEMANTIC_SKILL_THRESHOLD`  | `0.78`                   | Skill-rescue cosine threshold (PROVISIONAL)|
+| `SEMANTIC_SKILL_MARGIN`     | `0.05`                   | Required lead over the mean chunk cosine   |
+| `SEMANTIC_SKILL_QUERY_TEMPLATE` | `{skill}`            | Text embedded per skill                    |
+| `SEMANTIC_CALIBRATION`      | `false`                  | Exposes the ADMIN calibration endpoint      |
 | `SEMANTIC_CREDIT`           | `0.60`                   | Coverage credit for a rescued skill        |
 | `SEMANTIC_DOC_WEIGHT`       | `0.40`                   | Doc-similarity share                       |
 | `SEMANTIC_COVERAGE_WEIGHT`  | `0.60`                   | Skill-coverage share                       |

@@ -1,5 +1,7 @@
 package com.resumatch.semantic;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
@@ -13,6 +15,16 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class HybridScoreService {
+
+    private static final Logger log = LoggerFactory.getLogger(HybridScoreService.class);
+
+    /**
+     * How far the hybrid may rise above the rule score before we log it. A
+     * semantic component that lifts a score by more than this usually means
+     * FLOOR/CEIL are too permissive (a miscalibrated semantic score inflating
+     * a weak match), so it is worth being able to grep for.
+     */
+    static final double OVERSHOOT_WARN_POINTS = 15.0;
 
     private final SemanticProperties props;
 
@@ -31,7 +43,16 @@ public class HybridScoreService {
         }
         double w = clampWeight(props.getHybridWeight());
         double hybrid = (1.0 - w) * rule + w * semantic.semanticScore;
-        return new HybridScore(round1(clamp(hybrid)), rule, round1(semantic.semanticScore), true);
+        double finalScore = round1(clamp(hybrid));
+        double semScore = round1(semantic.semanticScore);
+        if (finalScore - rule > OVERSHOOT_WARN_POINTS) {
+            // DEBUG, not WARN: this is a calibration hint, not a fault. Seeing it
+            // repeatedly means FLOOR is too low or the semantic score is inflated.
+            log.debug("semantic: hybrid {} exceeds rule {} by {} points "
+                            + "(semantic={}, W={}) - check FLOOR/CEIL calibration",
+                    finalScore, rule, round1(finalScore - rule), semScore, w);
+        }
+        return new HybridScore(finalScore, rule, semScore, true);
     }
 
     private static double clamp(double v) {

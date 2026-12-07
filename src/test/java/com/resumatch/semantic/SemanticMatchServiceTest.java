@@ -58,9 +58,10 @@ class SemanticMatchServiceTest {
     private SemanticProperties props() {
         SemanticProperties p = new SemanticProperties();
         p.setEnabled(true);
-        p.setFloor(0.55);
-        p.setCeil(0.85);
-        p.setSkillThreshold(0.65);
+        p.setFloor(0.70);
+        p.setCeil(0.86);
+        p.setSkillThreshold(0.78);
+        p.setSkillMargin(0.05);
         p.setSemanticCredit(0.60);
         p.setDocWeight(0.40);
         p.setCoverageWeight(0.60);
@@ -200,9 +201,9 @@ class SemanticMatchServiceTest {
         FakeEmbedProvider fake = new FakeEmbedProvider();
         SemanticMatchService svc = new SemanticMatchService(ai(fake), p);
 
-        assertEquals(0.0, svc.calibrate(0.55), 1e-9);
-        assertEquals(100.0, svc.calibrate(0.85), 1e-9);
-        assertEquals(50.0, svc.calibrate(0.70), 1e-9);
+        assertEquals(0.0, svc.calibrate(0.70), 1e-9);
+        assertEquals(100.0, svc.calibrate(0.86), 1e-9);
+        assertEquals(50.0, svc.calibrate(0.78), 1e-9);
         assertEquals(0.0, svc.calibrate(0.10), 1e-9, "below floor clamps to 0");
         assertEquals(100.0, svc.calibrate(0.99), 1e-9, "above ceil clamps to 100");
     }
@@ -226,5 +227,125 @@ class SemanticMatchServiceTest {
         assertEquals(15.0, r.skillCoverage, 0.1);
         assertEquals(1, r.matches.size());
         assertEquals("Kafka", r.matches.get(0).skill);
+    }
+
+    // ------------------------------------------------- rescue rule (margin)
+
+    /**
+     * Reproduces the reported false positive: a phrase that clears the
+     * threshold but matches every chunk about equally is a "resume-shaped"
+     * phrase, not evidence.
+     */
+    @Test
+    void skillAboveThresholdButInsideMarginIsNotRescued() {
+        FakeEmbedProvider fake = new FakeEmbedProvider();
+        String resume = "Built backend services with Java and PostgreSQL for payments.";
+        String job = "Backend engineer for a payments platform.";
+        fake.vectors.put(resume, vec(1, 0, 0));
+        fake.vectors.put(job, vec(1, 0, 0));
+        // Best 0.80 (above 0.78) but the mean is 0.79, so the margin is only 0.01.
+        fake.vectors.put("Kafka", vec(0.80, 0.55, 0.25));
+
+        SemanticProperties p = props();
+        p.setSkillThreshold(0.78);
+        p.setSkillMargin(0.05);
+        SemanticMatchService svc = new SemanticMatchService(ai(fake), p);
+        SemanticResult r = svc.analyse(resume, job, List.of(KAFKA), Set.of());
+
+        assertTrue(r.available, "embeddings were fine, the skill just is not evidence");
+        assertTrue(r.matches.isEmpty(), "margin not met -> must not be rescued");
+    }
+
+    @Test
+    void skillAboveThresholdAndOutsideMarginIsRescued() {
+        FakeEmbedProvider fake = new FakeEmbedProvider();
+        String resume = "Streaming pipelines with message brokers and Kafka topics.";
+        String job = "Platform engineer for event infrastructure.";
+        fake.vectors.put(resume, vec(0, 1, 0));
+        fake.vectors.put(job, vec(0, 1, 0));
+        // Best is 0.98 against the resume and much lower elsewhere: big margin.
+        fake.vectors.put("Kafka", vec(0.05, 1, 0));
+
+        SemanticProperties p = props();
+        p.setSkillThreshold(0.78);
+        p.setSkillMargin(0.05);
+        SemanticMatchService svc = new SemanticMatchService(ai(fake), p);
+        SemanticResult r = svc.analyse(resume, job, List.of(KAFKA), Set.of());
+
+        assertEquals(1, r.matches.size(), "threshold and margin both met -> rescued");
+        assertEquals("Kafka", r.matches.get(0).skill);
+    }
+
+    @Test
+    void singleChunkRaisesTheThresholdInsteadOfTestingTheMargin() {
+        // One chunk makes every margin 0.0, so the margin cannot be tested. The
+        // rule raises the threshold by 0.05 instead: 0.80 would pass 0.78 but
+        // must fail against 0.78 + 0.05 = 0.83.
+        FakeEmbedProvider fake = new FakeEmbedProvider();
+        String resume = "Short resume: built payment APIs with Java.";
+        String job = "Backend role.";
+        fake.vectors.put(resume, vec(1, 0, 0));
+        fake.vectors.put(job, vec(1, 0, 0));
+        fake.vectors.put("Kafka", vec(0.80, 0.60, 0));
+
+        SemanticProperties p = props();
+        p.setSkillThreshold(0.78);
+        p.setSkillMargin(0.05);
+        SemanticMatchService svc = new SemanticMatchService(ai(fake), p);
+        SemanticResult r = svc.analyse(resume, job, List.of(KAFKA), Set.of());
+
+        assertEquals(1, TextChunker.chunk(resume).size(), "precondition: one chunk");
+        assertTrue(r.matches.isEmpty(), "0.80 < 0.83 on a single-chunk resume");
+    }
+
+    @Test
+    void snippetInMatchesNeverCarriesContactDetails() {
+        FakeEmbedProvider fake = new FakeEmbedProvider();
+        String resume = "priya@demo.com +91 90000 00001 Built Kafka event pipelines at scale for payments.";
+        String job = "Streaming engineer.";
+        fake.vectors.put(resume, vec(0, 1, 0));
+        fake.vectors.put(job, vec(0, 1, 0));
+        fake.vectors.put("Kafka", vec(0, 1, 0));
+
+        SemanticMatchService svc = new SemanticMatchService(ai(fake), props());
+        SemanticResult r = svc.analyse(resume, job, List.of(KAFKA), Set.of());
+
+        for (SemanticResult.SemanticMatch m : r.matches) {
+            assertFalse(m.snippet.contains("@"), m.snippet);
+            assertFalse(m.snippet.contains("90000"), m.snippet);
+            assertTrue(m.snippet.length() <= TextChunker.SNIPPET_CHARS + 1, m.snippet);
+        }
+    }
+
+    // --------------------------------------------------- configurable query
+
+    @Test
+    void queryTemplateIsApplied() {
+        assertEquals("Kafka", SemanticMatchService.applyTemplate("{skill}", "Kafka"));
+        assertEquals("Experience with Kafka",
+                SemanticMatchService.applyTemplate("Experience with {skill}", "Kafka"));
+        assertEquals("Skills and experience: Kafka",
+                SemanticMatchService.applyTemplate("Skills and experience: {skill}", "Kafka"));
+        assertEquals("Kafka", SemanticMatchService.applyTemplate(null, "Kafka"));
+    }
+
+    @Test
+    void configuredTemplateChangesTheEmbeddedText() {
+        FakeEmbedProvider fake = new FakeEmbedProvider();
+        String resume = "Streaming pipelines with message brokers.";
+        String job = "Platform engineer.";
+        fake.vectors.put(resume, vec(0, 1, 0));
+        fake.vectors.put(job, vec(0, 1, 0));
+        // Only the wrapped form has a vector: if the template is ignored the
+        // batch fails and the result is unavailable.
+        fake.vectors.put("Experience with Kafka", vec(0, 1, 0));
+
+        SemanticProperties p = props();
+        p.setSkillQueryTemplate("Experience with {skill}");
+        SemanticMatchService svc = new SemanticMatchService(ai(fake), p);
+        SemanticResult r = svc.analyse(resume, job, List.of(KAFKA), Set.of());
+
+        assertTrue(r.available, "the configured template must be the text that gets embedded");
+        assertEquals(1, r.matches.size());
     }
 }
