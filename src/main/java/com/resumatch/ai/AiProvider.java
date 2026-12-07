@@ -22,6 +22,26 @@ public interface AiProvider {
     /** Chat completion. Empty when the provider is not configured or the call fails. */
     Optional<String> generate(String systemPrompt, String userPrompt, double temperature, int maxTokens);
 
+    /**
+     * Chat completion with a caller-chosen per-call timeout. Implementations
+     * that cannot vary their timeout use the default, which ignores it.
+     */
+    default Optional<String> generate(String systemPrompt, String userPrompt, double temperature,
+                                      int maxTokens, int timeoutSeconds) {
+        return generate(systemPrompt, userPrompt, temperature, maxTokens);
+    }
+
+    /**
+     * Ask the provider to write down <em>why</em> the last call of
+     * {@code operation} ({@link AiFailureRecorder#chatKey()} or
+     * {@link AiFailureRecorder#embedKey()}) failed, as an "HTTP 429: ..." or
+     * "HttpTimeoutException: ..." string. Providers that keep no state may
+     * ignore this; it is best-effort diagnostics, never part of a decision.
+     */
+    default void reportFailure(AiFailureRecorder recorder, String operation) {
+        // no-op
+    }
+
     /** Text embedding. Providers without embedding support return {@link Optional#empty()}. */
     Optional<double[]> embed(String text);
 

@@ -48,6 +48,10 @@ public class GeminiProvider implements AiProvider {
 
     private static final Logger log = LoggerFactory.getLogger(GeminiProvider.class);
 
+    /** Last failure per operation; consumed by AiFailureRecorder. Never contains the key. */
+    private final java.util.Map<String, String> lastFailure = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<String, Integer> lastStatus = new java.util.concurrent.ConcurrentHashMap<>();
+
     private final String apiKey;
     private final String chatModel;
     private final String embedModel;
@@ -150,6 +154,12 @@ public class GeminiProvider implements AiProvider {
 
     @Override
     public Optional<String> generate(String systemPrompt, String userPrompt, double temperature, int maxTokens) {
+        return generate(systemPrompt, userPrompt, temperature, maxTokens, timeoutSeconds);
+    }
+
+    @Override
+    public Optional<String> generate(String systemPrompt, String userPrompt, double temperature,
+                                     int maxTokens, int timeoutSeconds) {
         if (!isConfigured()) {
             return Optional.empty();
         }
@@ -179,15 +189,18 @@ public class GeminiProvider implements AiProvider {
             payload = json.writeValueAsString(request);
         } catch (Exception e) {
             log.warn("gemini: could not build request body: {}", shortError(e));
+            noteException(AiFailureRecorder.chatKey(), e);
             return Optional.empty();
         }
 
         URI uri = URI.create(baseUrl + chatModel + ":generateContent");
         try {
-            HttpResponse<String> resp = http.send(request(uri, payload, timeoutSeconds), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> resp = http.send(request(uri, payload, Math.max(1, timeoutSeconds)),
+                    HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() / 100 != 2) {
                 log.warn("gemini: chat failed (status={}, model={}, error={})",
                         resp.statusCode(), chatModel, bodyError(resp.body()));
+                noteFailure(AiFailureRecorder.chatKey(), resp.statusCode(), AiFailureRecorder.http(resp.statusCode(), bodyError(resp.body())));
                 return Optional.empty();
             }
             JsonNode root = json.readTree(resp.body());
@@ -203,11 +216,14 @@ public class GeminiProvider implements AiProvider {
             if (out.isEmpty()) {
                 log.warn("gemini: chat returned no text (model={}, finishReason={})",
                         chatModel, finishReason.isEmpty() ? "unknown" : finishReason);
+                noteFailure(AiFailureRecorder.chatKey(), resp.statusCode(), "empty response (finishReason="
+                        + (finishReason.isEmpty() ? "unknown" : finishReason) + ")");
                 return Optional.empty();
             }
             return Optional.of(out);
         } catch (Exception e) {
             log.warn("gemini: chat call failed (model={}, error={})", chatModel, shortError(e));
+            noteException(AiFailureRecorder.chatKey(), e);
             return Optional.empty();
         }
     }
@@ -231,6 +247,7 @@ public class GeminiProvider implements AiProvider {
                     "outputDimensionality", embedDimensions));
         } catch (Exception e) {
             log.warn("gemini: could not build embed body: {}", shortError(e));
+            noteException(AiFailureRecorder.embedKey(), e);
             return Optional.empty();
         }
 
@@ -240,6 +257,7 @@ public class GeminiProvider implements AiProvider {
             if (resp.statusCode() / 100 != 2) {
                 log.warn("gemini: embed failed (status={}, model={}, error={})",
                         resp.statusCode(), embedModel, bodyError(resp.body()));
+                noteFailure(AiFailureRecorder.embedKey(), resp.statusCode(), AiFailureRecorder.http(resp.statusCode(), bodyError(resp.body())));
                 return Optional.empty();
             }
             JsonNode values = json.readTree(resp.body()).path("embedding").path("values");
@@ -254,6 +272,7 @@ public class GeminiProvider implements AiProvider {
             return Optional.of(vector);
         } catch (Exception e) {
             log.warn("gemini: embed call failed (model={}, error={})", embedModel, shortError(e));
+            noteException(AiFailureRecorder.embedKey(), e);
             return Optional.empty();
         }
     }
@@ -284,6 +303,7 @@ public class GeminiProvider implements AiProvider {
             payload = json.writeValueAsString(Map.of("requests", requests));
         } catch (Exception e) {
             log.warn("gemini: could not build batch embed body: {}", shortError(e));
+            noteException(AiFailureRecorder.embedKey(), e);
             return Optional.empty();
         }
 
@@ -291,9 +311,11 @@ public class GeminiProvider implements AiProvider {
         try {
             HttpResponse<String> resp = http.send(request(uri, payload, embedTimeoutSeconds), HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() / 100 != 2) {
-                // 429 / 5xx / bad payload: give up immediately, no retry loop.
+                // 429 / 5xx / bad payload: give up immediately, no retry loop;
+                // the calibration sweep retries, the scoring path does not.
                 log.warn("gemini: batch embed failed (status={}, model={}, error={})",
                         resp.statusCode(), embedModel, bodyError(resp.body()));
+                noteFailure(AiFailureRecorder.embedKey(), resp.statusCode(), AiFailureRecorder.http(resp.statusCode(), bodyError(resp.body())));
                 return Optional.empty();
             }
             JsonNode embeddings = json.readTree(resp.body()).path("embeddings");
@@ -319,6 +341,7 @@ public class GeminiProvider implements AiProvider {
             return Optional.of(out);
         } catch (Exception e) {
             log.warn("gemini: batch embed call failed (model={}, error={})", embedModel, shortError(e));
+            noteException(AiFailureRecorder.embedKey(), e);
             return Optional.empty();
         }
     }
@@ -334,6 +357,25 @@ public class GeminiProvider implements AiProvider {
 
     private static double clampTemperature(double t) {
         return Math.max(0.0, Math.min(2.0, t));
+    }
+
+    private void noteFailure(String operation, int status, String reason) {
+        lastFailure.put(operation, reason);
+        lastStatus.put(operation, status);
+    }
+
+    private void noteException(String operation, Exception e) {
+        String msg = e.getMessage();
+        String shortMsg = msg == null ? "" : (msg.length() > 180 ? msg.substring(0, 180) : msg);
+        noteFailure(operation, 0, e.getClass().getSimpleName() + (shortMsg.isBlank() ? "" : ": " + shortMsg));
+    }
+
+    @Override
+    public void reportFailure(AiFailureRecorder recorder, String operation) {
+        String reason = lastFailure.get(operation);
+        if (reason != null && recorder != null) {
+            recorder.record(operation, reason, lastStatus.getOrDefault(operation, 0));
+        }
     }
 
     /** First ~200 chars of an upstream error body; never contains the key (it travels in a header). */

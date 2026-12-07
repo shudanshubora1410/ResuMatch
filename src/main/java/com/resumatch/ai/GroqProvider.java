@@ -72,6 +72,24 @@ public class GroqProvider implements AiProvider {
         return !apiKey.isBlank();
     }
 
+    /** Last chat failure, consumed by AiFailureRecorder. Never contains the key. */
+    private volatile String lastFailure;
+    private volatile int lastStatus;
+
+    @Override
+    public void reportFailure(AiFailureRecorder recorder, String operation) {
+        if (AiFailureRecorder.chatKey().equals(operation) && lastFailure != null && recorder != null) {
+            recorder.record(operation, lastFailure, lastStatus);
+        }
+    }
+
+    private void noteException(Exception e) {
+        String msg = e.getMessage();
+        String shortMsg = msg == null ? "" : (msg.length() > 180 ? msg.substring(0, 180) : msg);
+        lastFailure = e.getClass().getSimpleName() + (shortMsg.isBlank() ? "" : ": " + shortMsg);
+        lastStatus = 0;
+    }
+
     @Override
     public Optional<String> generate(String systemPrompt, String userPrompt, double temperature, int maxTokens) {
         if (!isConfigured()) {
@@ -88,6 +106,7 @@ public class GroqProvider implements AiProvider {
                     "max_tokens", Math.max(1, maxTokens)));
         } catch (Exception e) {
             log.warn("groq: could not build request body: {}", shortError(e));
+            noteException(e);
             return Optional.empty();
         }
 
@@ -102,6 +121,8 @@ public class GroqProvider implements AiProvider {
             if (resp.statusCode() / 100 != 2) {
                 log.warn("groq: chat failed (status={}, model={}, error={})",
                         resp.statusCode(), model, bodyError(resp.body()));
+                lastFailure = AiFailureRecorder.http(resp.statusCode(), bodyError(resp.body()));
+                lastStatus = resp.statusCode();
                 return Optional.empty();
             }
             JsonNode text = json.readTree(resp.body())
@@ -109,11 +130,14 @@ public class GroqProvider implements AiProvider {
             String out = text.isMissingNode() ? "" : text.asText("").trim();
             if (out.isEmpty()) {
                 log.warn("groq: chat returned no text (model={})", model);
+                lastFailure = "empty response";
+                lastStatus = resp.statusCode();
                 return Optional.empty();
             }
             return Optional.of(out);
         } catch (Exception e) {
             log.warn("groq: chat call failed (model={}, error={})", model, shortError(e));
+            noteException(e);
             return Optional.empty();
         }
     }

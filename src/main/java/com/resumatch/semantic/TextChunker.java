@@ -310,16 +310,22 @@ public final class TextChunker {
      * This is the only chunk text that reaches the API/UI.
      */
     public static String snippet(String chunk) {
+        return snippet(chunk, SNIPPET_CHARS);
+    }
+
+    /** Same rules at a caller-chosen length (the verifier uses 450 for excerpts). */
+    public static String snippet(String chunk, int maxChars) {
         if (chunk == null) {
             return "";
         }
+        int limit = Math.max(1, maxChars);
         String clean = stripContactInfo(chunk).replaceAll("\\s+", " ").trim();
-        if (clean.length() <= SNIPPET_CHARS) {
+        if (clean.length() <= limit) {
             return clean;
         }
-        String cut = clean.substring(0, SNIPPET_CHARS);
+        String cut = clean.substring(0, limit);
         int space = cut.lastIndexOf(' ');
-        if (space > SNIPPET_CHARS / 2) {
+        if (space > limit / 2) {
             cut = cut.substring(0, space);
         }
         return cut.replaceAll("[,;:\\-]$", "").trim() + "\u2026";

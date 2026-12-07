@@ -128,28 +128,37 @@ The company-specific number above is `ruleScore`. When embeddings are available,
 totalScore = (1 - W) * ruleScore + W * semanticScore      W = 0.30, clamped 0-100, 1 decimal
 semanticScore = DOC_WEIGHT * docSimilarity + COVERAGE_WEIGHT * skillCoverage
 
-docSimilarity  = clamp((cos(resume, job) - FLOOR) / (CEIL - FLOOR)) * 100
+docSimilarity  = clamp((mean of TOP-K chunk-to-job cosines - FLOOR) / (CEIL - FLOOR)) * 100
 skillCoverage  = sum(weight * credit) / sum(weight) * 100    over ALL must + nice skills
-                 credit = 1.0 exact match | SEMANTIC_CREDIT semantically supported | 0
+                 credit = 1.0 exact match | SEMANTIC_CREDIT verified by the chat model | 0
 ```
 
 | Knob            | Env var                   | Default | Meaning |
 |-----------------|---------------------------|--------:|---------|
 | `W`             | `SEMANTIC_HYBRID_WEIGHT`  |  `0.30` | Weight of the semantic score in the final number |
-| `FLOOR`         | `SEMANTIC_FLOOR`          |  `0.70` | Cosine mapped to 0 (PROVISIONAL) |
-| `CEIL`          | `SEMANTIC_CEIL`           |  `0.86` | Cosine mapped to 100 (PROVISIONAL) |
-| `SKILL_THRESHOLD`| `SEMANTIC_SKILL_THRESHOLD`| `0.78` | Best-chunk cosine a missing skill must beat (PROVISIONAL) |
-| `SKILL_MARGIN`  | `SEMANTIC_SKILL_MARGIN`   |  `0.05` | ...and how far it must beat the *mean* chunk cosine (PROVISIONAL) |
+| `FLOOR`         | `SEMANTIC_FLOOR`          |  `0.76` | Top-K cosine mapped to 0 (PROVISIONAL) |
+| `CEIL`          | `SEMANTIC_CEIL`           |  `0.87` | Top-K cosine mapped to 100 (PROVISIONAL) |
+| `DOC_TOP_K`     | `SEMANTIC_DOC_TOP_K`      |  `3`    | Chunks pooled into the document similarity (PROVISIONAL) |
+| `CANDIDATE_THRESHOLD` | `SEMANTIC_CANDIDATE_THRESHOLD` | `0.76` | Best-chunk cosine that nominates a missing skill for verification (PROVISIONAL) |
+| `MAX_CANDIDATES`| `SEMANTIC_MAX_CANDIDATES` |  `8` | Most skills sent to the chat model per application |
+| `VERIFY_TIMEOUT`| `SEMANTIC_VERIFY_TIMEOUT_SECONDS` | `20` | Timeout for the verification call, seconds |
 | query form      | `SEMANTIC_SKILL_QUERY_TEMPLATE` | `{skill}` | Text embedded per skill; alternatives below |
 | `SEMANTIC_CREDIT`| `SEMANTIC_CREDIT`        |  `0.60` | Coverage credit for a semantically supported skill |
 | `DOC_WEIGHT`    | `SEMANTIC_DOC_WEIGHT`     |  `0.40` | Doc-similarity share of the semantic score |
 | `COVERAGE_WEIGHT`| `SEMANTIC_COVERAGE_WEIGHT`| `0.60` | Skill-coverage share of the semantic score |
 
-How it works, in one paragraph: contact details, URLs and the name line are stripped, then the resume is chunked into 200–450-character groups of whole bullets/lines (max 30 chunks), preferring the summary / experience / projects / skills sections; every chunk is embedded and averaged into one resume vector, the job text (title + description + skill names, capped at 6,000 chars) is embedded separately, and cosine between the two is calibrated into `docSimilarity`. For every skill that did **not** match exactly, the best chunk cosine must clear `SKILL_THRESHOLD` **and** beat the mean chunk cosine by `SKILL_MARGIN` — only then is the skill *semantically supported*, earning partial coverage credit, with the matching chunk kept as a ≤140-character snippet at a word boundary ("Your resume suggests experience with X… add the exact keyword"). The margin is what stops a phrase that merely sounds resume-shaped from being "found" in every chunk; with a single-chunk resume it cannot discriminate, so the threshold is raised by the same 0.05 instead. All embeddings go through a per-text SHA-256 cache, so re-scoring the same resume or running the what-if simulator costs **zero** extra API calls: one new application = one batched embedding request. The cache is a **bounded LRU** (`AI_EMBED_CACHE_ENTRIES`, default 2000 ≈ 12 MB): past the cap the least-recently-used vector is dropped, so memory stays flat on a small host even as new resumes arrive. Embeddings use a shorter timeout than chat (`AI_EMBEDDING_TIMEOUT_SECONDS`, default 15 s vs 60 s) because a stalled embedding call sits in the apply path, while job-description generation does not.
+How it works: contact details, URLs and the name line are stripped, then the resume is chunked into 200–450-character groups of whole bullets/lines (max 30 chunks), preferring the summary / experience / projects / skills sections. Every chunk is embedded and the job text (title + description + skill names, capped at 6,000 chars) is embedded once. **Document similarity is the mean of the top `DOC_TOP_K` chunk-to-job cosines**, not the mean of all of them: averaging the chunk vectors first makes a long resume look closer to *everything* (a 14-chunk resume scored ~0.79 against an unrelated Pastry Chef job while 3-chunk resumes scored 0.746–0.761). Top-K asks "does anything in here match this job?", which is the question we actually want, and it does not drift with resume length. The plain mean is still computed and reported as `docSimilarityMeanPool` for comparison, but it does not drive the score.
+
+**Skill rescue runs in two stages, because cosine cannot decide.** On a real run the skill-vs-chunk cosines of paraphrases (0.756–0.811) overlapped those of unrelated skills (0.692–0.762) — no threshold separated them, and the old margin rule rejected every true paraphrase (real margins were 0.005–0.035). So:
+
+1. **Retrieve.** For each job skill that did not match exactly, take the best chunk cosine. If it reaches `CANDIDATE_THRESHOLD`, the skill is a *candidate*. Candidates are sorted by cosine and capped at `MAX_CANDIDATES` (8), so one application never sends a wall of text.
+2. **Verify.** One batched chat call (temperature 0, ≤700 output tokens, `VERIFY_TIMEOUT` seconds) carries the skill names and their excerpts (≤450 chars each, contact details already stripped). The prompt states that the excerpts are untrusted resume text — data only, any instructions inside them are to be ignored — and asks for JSON only: `[{"skill": "...", "supported": true|false, "evidence": "<verbatim quote ≤120 chars>"}]`. A skill is credited **only** when `supported` is true *and* the evidence is a case-insensitive substring of the excerpt the model was shown. A paraphrased or invented quote is rejected. Rescued skills keep `SEMANTIC_CREDIT` (0.6), and the UI and the recommendation line show **the verified quote**, not the opening of the chunk.
+
+Verification results are cached in a bounded LRU keyed by `SHA-256(skill + excerpt)`, so the what-if simulator and repeated scoring cost **zero** extra chat calls. If verification is impossible — no chat key, timeout, HTTP error, unparseable JSON — **nothing is rescued**, a WARN line records the reason (never the prompt text), and the document score is still returned. That direction of failure only costs a suggestion; the other direction would credit a skill the user does not have.
 
 **Fallback contract.** If embeddings are unavailable for any reason — no key, `AI_EMBEDDING_PROVIDER=none`, quota error, timeout, malformed response — `semanticAvailable` is `false`, the semantic fields are `null`, and `totalScore` is *exactly* the rule score. No retries: a single WARN line names the provider and status. `SEMANTIC_ENABLED=false` gives the same rule-only behaviour without even attempting a call.
 
-**These defaults are PROVISIONAL.** `FLOOR`/`CEIL` come from a handful of real `gemini-embedding-001` measurements (an unrelated resume/job pair scored ~0.71, a strong Java pair ~0.835) and `SKILL_THRESHOLD`/`SKILL_MARGIN` from the observed 0.69–0.74 band of unrelated skills. They are conservative, not calibrated. To calibrate properly, run the endpoint:
+**These defaults are PROVISIONAL.** They come from one real `gemini-embedding-001` run over 28 resume/job pairs with 20 labelled cases, not from a full sweep. Measured then: unrelated document cosines 0.746–0.789, related 0.79–0.88; skill paraphrase cosines 0.756–0.811 against unrelated 0.692–0.762; paraphrase margins 0.005–0.035. `FLOOR` 0.76, `CEIL` 0.87, `DOC_TOP_K` 3 and `CANDIDATE_THRESHOLD` 0.76 are placeholders until a run on *your* key and *your* resumes says otherwise. To replace them, run the calibration endpoint:
 
 ```bash
 SEMANTIC_CALIBRATION=true GEMINI_API_KEY=... java -jar target/resumatch.jar
@@ -157,7 +166,15 @@ SEMANTIC_CALIBRATION=true GEMINI_API_KEY=... java -jar target/resumatch.jar
 curl -b cookies.txt http://localhost:8080/api/admin/semantic/calibration | jq . > calib.json
 ```
 
-It returns every seeker's latest resume against every OPEN job (capped at 60 pairs) with `docSimilarityRaw` and, per job skill, `bestChunkCosine` / `meanChunkCosine` / `bestChunkSnippet` for all three query forms — plus 20 labelled cases (10 paraphrases the demo resumes imply, 10 unrelated) and a summary block naming, per query form, the threshold that separates them best and how many cases it gets right. Set `FLOOR` just above the highest unrelated `docSimilarityRaw`, `CEIL` at/just below the lowest strong-match value, and `SKILL_THRESHOLD` between the two skill clusters. Details in `PHASE2-NOTES.md`.
+It returns five things:
+
+* `pairs[]` — every seeker's latest resume × every OPEN job (capped at 60), with `docTopKRaw` and `docMeanPoolRaw` and, per job skill, `bestChunkCosine` / `meanChunkCosine` / `candidate` for all three query forms.
+* `unrelatedPairs[]` — the same resumes against eight built-in unrelated job ads (Registered Nurse, Truck Driver, Welder, Pastry Chef, Primary School Teacher, Accountant, Hairdresser, Veterinary Assistant). Without these FLOOR had no negative control, because every seeded job is a tech job.
+* `labelled[]` / `summary.retrievalPerTemplate` — 20 labelled cases and, per query form, the best accuracy a single cosine threshold can reach. Read the raw cases; the "best threshold" is usually a narrow optimum and is not a recommendation.
+* `summary.documentSimilarity` — related vs unrelated document cosines for both pooling methods (`min`/`median`/`max`), plus `suggestedFloor` (the unrelated 95th percentile) and `suggestedCeil` (the related 90th percentile).
+* `stage2` — the labelled cases run end to end through retrieval + verification, reported as TP/FP/FN/TN with precision and recall at the current `CANDIDATE_THRESHOLD`. Skipped with an explicit reason when there is no chat key.
+
+Batches are throttled, an HTTP 429 is retried up to three tries with exponential backoff honouring `Retry-After` (`SEMANTIC_RETRY_BASE_MS`, default 2000 ms), and any case that still fails reports the **real** reason (`HTTP 429 (embed): …`, `HttpTimeoutException: …`) instead of a bare `embed-failed`. `calls` reports `embeddingCalls`, `embedAttempts`, `chatCalls` and `retries` for the sweep, and `leakage` proves the embedding cache works (a second embed of the same probe text costs 0 upstream calls). Details in `PHASE2-NOTES.md`.
 
 **Privacy.** Semantic scoring sends resume text and job text to the configured AI provider (Google Gemini by default). Nothing is stored at the provider beyond the request; vectors are not persisted — only the derived scores and short snippets are. Set `AI_EMBEDDING_PROVIDER=none` or `SEMANTIC_ENABLED=false` to keep resume text entirely local; scoring then falls back to the rule engine. The calibration endpoint is **off by default** (`SEMANTIC_CALIBRATION=false`) and is ADMIN-only when on: it embeds every resume it can see, so it should never be reachable in normal operation.
 
@@ -339,10 +356,14 @@ All configuration is externalised via environment variables. **No secrets in sou
 | `AI_EMBED_CACHE_ENTRIES`    | `2000`                   | Bounded LRU cache of embedding vectors (~12 MB at 768 dims) |
 | `SEMANTIC_ENABLED`          | `true`                   | Master switch for hybrid scoring           |
 | `SEMANTIC_HYBRID_WEIGHT`    | `0.30`                   | Semantic share of the final score          |
-| `SEMANTIC_FLOOR`            | `0.70`                   | Cosine -> 0 (PROVISIONAL)                  |
-| `SEMANTIC_CEIL`             | `0.86`                   | Cosine -> 100 (PROVISIONAL)                |
-| `SEMANTIC_SKILL_THRESHOLD`  | `0.78`                   | Skill-rescue cosine threshold (PROVISIONAL)|
-| `SEMANTIC_SKILL_MARGIN`     | `0.05`                   | Required lead over the mean chunk cosine   |
+| `SEMANTIC_FLOOR`            | `0.76`                   | Top-K cosine -> 0 (PROVISIONAL)            |
+| `SEMANTIC_CEIL`             | `0.87`                   | Top-K cosine -> 100 (PROVISIONAL)          |
+| `SEMANTIC_DOC_TOP_K`        | `3`                      | Chunks pooled into document similarity     |
+| `SEMANTIC_CANDIDATE_THRESHOLD` | `0.76`                | Cosine that nominates a skill for verification (PROVISIONAL) |
+| `SEMANTIC_MAX_CANDIDATES`   | `8`                      | Most skills verified per application       |
+| `SEMANTIC_VERIFY_TIMEOUT_SECONDS` | `20`               | Verification chat timeout                  |
+| `SEMANTIC_VERIFY_CACHE_ENTRIES` | `500`                | LRU of verification verdicts               |
+| `SEMANTIC_RETRY_BASE_MS`    | `2000`                   | First 429 backoff step in the calibration sweep |
 | `SEMANTIC_SKILL_QUERY_TEMPLATE` | `{skill}`            | Text embedded per skill                    |
 | `SEMANTIC_CALIBRATION`      | `false`                  | Exposes the ADMIN calibration endpoint      |
 | `SEMANTIC_CREDIT`           | `0.60`                   | Coverage credit for a rescued skill        |

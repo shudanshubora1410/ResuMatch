@@ -1,5 +1,7 @@
 package com.resumatch.semantic;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /** Vector helpers used by the semantic matcher. All operations are defensive. */
@@ -69,5 +71,50 @@ public final class VectorMath {
             sum[i] /= used;
         }
         return sum;
+    }
+
+    /**
+     * Document similarity by top-K pooling: cosine between the job vector and
+     * each chunk, then the mean of the K highest. K is clamped to the number of
+     * chunks available, so a 2-chunk resume simply averages 2.
+     *
+     * <p>Why: a plain mean over all chunks drifts upward with resume length —
+     * a 14-chunk resume scored 0.789 against an unrelated Pastry Chef job
+     * while 3-chunk resumes scored 0.746-0.761. Top-K asks "does anything in
+     * here match this job?" instead of "on average does this resume sound like
+     * this job?", which is both the question we want and length-independent.</p>
+     *
+     * @return the pooled cosine, or 0 when there is nothing to compare
+     */
+    public static double topKMean(List<double[]> chunkVectors, double[] jobVector, int k) {
+        if (chunkVectors == null || chunkVectors.isEmpty() || jobVector == null) {
+            return 0.0;
+        }
+        List<Double> cosines = new ArrayList<>(chunkVectors.size());
+        for (double[] chunk : chunkVectors) {
+            if (chunk == null || chunk.length == 0) {
+                continue;
+            }
+            cosines.add(cosine(chunk, jobVector));
+        }
+        if (cosines.isEmpty()) {
+            return 0.0;
+        }
+        cosines.sort(Comparator.reverseOrder());
+        int take = Math.max(1, Math.min(k, cosines.size()));
+        double sum = 0.0;
+        for (int i = 0; i < take; i++) {
+            sum += cosines.get(i);
+        }
+        return sum / take;
+    }
+
+    /** Plain mean-of-chunks cosine against the job vector, for comparison reports. */
+    public static double meanPool(List<double[]> chunkVectors, double[] jobVector) {
+        if (chunkVectors == null || chunkVectors.isEmpty() || jobVector == null) {
+            return 0.0;
+        }
+        double[] mean = mean(chunkVectors);
+        return mean == null ? 0.0 : cosine(mean, jobVector);
     }
 }

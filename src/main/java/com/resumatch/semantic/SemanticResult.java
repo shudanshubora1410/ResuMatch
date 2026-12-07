@@ -14,8 +14,20 @@ public class SemanticResult {
     /** False when embeddings were disabled, unavailable, or failed. */
     public boolean available;
 
-    /** Raw cosine between the resume (mean of chunks) and the job text. Null if unavailable. */
+    /**
+     * Document similarity: mean of the top-K chunk-to-job cosines
+     * ({@code resumatch.semantic.doc-top-k}). Null if unavailable.
+     */
     public Double docSimilarityRaw;
+
+    /**
+     * Plain mean of every chunk-to-job cosine. Kept for the calibration report
+     * because it is length-dependent; it does not drive the score.
+     */
+    public Double docSimilarityMeanPool;
+
+    /** K actually used for {@link #docSimilarityRaw}. */
+    public Integer docTopK;
 
     /** {@link #docSimilarityRaw} mapped to 0-100 between FLOOR and CEIL. */
     public Double docSimilarityScaled;
@@ -39,22 +51,35 @@ public class SemanticResult {
         return r;
     }
 
-    /** One semantically supported skill and the chunk that justifies it. */
+    /** One semantically supported skill and the evidence for it. */
     public static class SemanticMatch {
         public String skill;
         public SkillImportance importance;
         public double cosine;
-        /** Chunk text, trimmed to 140 chars. Display only — never parsed again. */
+
+        /**
+         * The model's evidence quote (verbatim from the resume, at most 120
+         * chars) for verified matches. Display only - never parsed again.
+         */
         public String snippet;
+
+        /** True when the chat model confirmed this and quoted the resume. */
+        public boolean verified;
 
         public SemanticMatch() {
         }
 
         public SemanticMatch(String skill, SkillImportance importance, double cosine, String snippet) {
+            this(skill, importance, cosine, snippet, true);
+        }
+
+        public SemanticMatch(String skill, SkillImportance importance, double cosine, String snippet,
+                             boolean verified) {
             this.skill = skill;
             this.importance = importance;
             this.cosine = cosine;
             this.snippet = snippet;
+            this.verified = verified;
         }
     }
 }

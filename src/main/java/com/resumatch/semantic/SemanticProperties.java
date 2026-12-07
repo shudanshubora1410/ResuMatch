@@ -7,14 +7,21 @@ import org.springframework.stereotype.Component;
  * Every number that shapes the hybrid score lives here, nowhere else.
  * All values are overridable with environment variables.
  *
- * <p><b>Calibration status: PROVISIONAL.</b> These numbers come from a handful
- * of real {@code gemini-embedding-001} measurements on demo resumes (a strong
- * Java-to-Java pair scored ~0.835, an unrelated resume-to-Pastry-Chef pair
- * ~0.71), not from a full calibration sweep. They are conservative on purpose:
- * unrelated pairs must land low and unrelated skills must not be "rescued".
- * Use {@code GET /api/admin/semantic/calibration}
- * ({@code SEMANTIC_CALIBRATION=true}) to produce the table, then set FLOOR /
- * CEIL / SKILL_THRESHOLD from the output. See {@code PHASE2-NOTES.md}.</p>
+ * <p><b>Calibration status: PROVISIONAL.</b> A full real-key run (28 pairs,
+ * 20 labelled cases) produced the findings behind these numbers - see
+ * {@code PHASE2-NOTES.md} §2a. Two things changed as a result:</p>
+ *
+ * <ul>
+ *   <li>The old "margin" rule is gone. Real paraphrase matches had margins of
+ *       0.005-0.035, so a 0.05 margin rejected every true positive.</li>
+ *   <li>Cosine alone cannot decide a skill (paraphrases 0.756-0.811 vs
+ *       unrelated 0.692-0.762 overlap), so retrieval only nominates
+ *       <em>candidates</em>; the chat model verifies them.</li>
+ * </ul>
+ *
+ * <p>Use {@code GET /api/admin/semantic/calibration}
+ * ({@code SEMANTIC_CALIBRATION=true}) to produce the numbers, then set FLOOR /
+ * CEIL / CANDIDATE_THRESHOLD from its output.</p>
  */
 @Component
 @ConfigurationProperties(prefix = "resumatch.semantic")
@@ -27,27 +34,32 @@ public class SemanticProperties {
     private double hybridWeight = 0.30;
 
     /**
-     * PROVISIONAL. Raw cosine mapped to 0 points. Real Gemini puts an unrelated
-     * resume/job pair around 0.71, so the old 0.55 made unrelated jobs score ~55.
+     * PROVISIONAL. Document cosine mapped to 0 points. Measured with top-K
+     * pooling: unrelated pairs land around 0.75, so 0.76 is where the safe band
+     * starts.
      */
-    private double floor = 0.70;
+    private double floor = 0.76;
 
-    /** PROVISIONAL. Raw cosine mapped to 100 points. A strong Java pair measured ~0.835. */
-    private double ceil = 0.86;
-
-    /**
-     * PROVISIONAL. Minimum cosine for a skill phrase to "rescue" a chunk.
-     * Unrelated skills measured 0.69-0.74 against a Java resume, hence 0.78.
-     */
-    private double skillThreshold = 0.78;
+    /** PROVISIONAL. Document cosine mapped to 100 points (related pairs measured 0.79-0.88). */
+    private double ceil = 0.87;
 
     /**
-     * PROVISIONAL. A rescued skill must also beat the mean chunk cosine by this
-     * margin, so a phrase that is merely "resume-shaped" (matches every chunk a
-     * little) never gets rescued. With a single chunk the margin is untestable,
-     * so the threshold is raised by the same amount instead.
+     * PROVISIONAL. Stage-1 gate: the best chunk cosine a skill needs before the
+     * chat model is asked to verify it. Real unrelated skills reached 0.762, so
+     * this sits above them - it nominates candidates, it does not decide.
      */
-    private double skillMargin = 0.05;
+    private double candidateThreshold = 0.76;
+
+    /** Most candidates one application may send to the verification prompt. */
+    private int maxCandidates = 8;
+
+    /**
+     * Document similarity is the mean of the TOP-K chunk-to-job cosines. A long
+     * resume's plain mean drifts toward everything (a 14-chunk resume scored
+     * 0.789 against a Pastry Chef job vs 0.746-0.761 for 3-chunk resumes),
+     * because averaging washes out the chunks that actually matter.
+     */
+    private int docTopK = 3;
 
     /**
      * Query form used to embed a skill. {@code {skill}} is replaced by the skill
@@ -55,6 +67,15 @@ public class SemanticProperties {
      * whichever separates best.
      */
     private String skillQueryTemplate = "{skill}";
+
+    /** Timeout for the Stage-2 verification chat call, seconds. */
+    private int verifyTimeoutSeconds = 20;
+
+    /** Verification results remembered per (skill, excerpt) so What-if is free. */
+    private int verifyCacheEntries = 500;
+
+    /** First backoff step after a 429, ms; doubles each retry. */
+    private long retryBaseMs = 2000L;
 
     /** Exposes GET /api/admin/semantic/calibration. Off by default. */
     private boolean calibrationEndpoint = false;
@@ -100,20 +121,28 @@ public class SemanticProperties {
         this.ceil = ceil;
     }
 
-    public double getSkillThreshold() {
-        return skillThreshold;
+    public double getCandidateThreshold() {
+        return candidateThreshold;
     }
 
-    public void setSkillThreshold(double skillThreshold) {
-        this.skillThreshold = skillThreshold;
+    public void setCandidateThreshold(double candidateThreshold) {
+        this.candidateThreshold = candidateThreshold;
     }
 
-    public double getSkillMargin() {
-        return skillMargin;
+    public int getMaxCandidates() {
+        return Math.max(1, maxCandidates);
     }
 
-    public void setSkillMargin(double skillMargin) {
-        this.skillMargin = skillMargin;
+    public void setMaxCandidates(int maxCandidates) {
+        this.maxCandidates = maxCandidates;
+    }
+
+    public int getDocTopK() {
+        return Math.max(1, docTopK);
+    }
+
+    public void setDocTopK(int docTopK) {
+        this.docTopK = docTopK;
     }
 
     public String getSkillQueryTemplate() {
@@ -122,6 +151,30 @@ public class SemanticProperties {
 
     public void setSkillQueryTemplate(String skillQueryTemplate) {
         this.skillQueryTemplate = skillQueryTemplate;
+    }
+
+    public int getVerifyTimeoutSeconds() {
+        return Math.max(1, verifyTimeoutSeconds);
+    }
+
+    public void setVerifyTimeoutSeconds(int verifyTimeoutSeconds) {
+        this.verifyTimeoutSeconds = verifyTimeoutSeconds;
+    }
+
+    public int getVerifyCacheEntries() {
+        return Math.max(1, verifyCacheEntries);
+    }
+
+    public void setVerifyCacheEntries(int verifyCacheEntries) {
+        this.verifyCacheEntries = verifyCacheEntries;
+    }
+
+    public long getRetryBaseMs() {
+        return retryBaseMs;
+    }
+
+    public void setRetryBaseMs(long retryBaseMs) {
+        this.retryBaseMs = retryBaseMs;
     }
 
     public boolean isCalibrationEndpoint() {

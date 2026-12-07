@@ -236,11 +236,13 @@ public class ApplicationService {
                     "coverageWeight", semanticProperties.getCoverageWeight(),
                     "floor", semanticProperties.getFloor(),
                     "ceil", semanticProperties.getCeil(),
-                    "skillThreshold", semanticProperties.getSkillThreshold(),
+                    "candidateThreshold", semanticProperties.getCandidateThreshold(),
                     "semanticCredit", semanticProperties.getSemanticCredit()));
             if (semantic != null) {
                 block.put("unavailableReason", semantic.unavailableReason);
                 block.put("docSimilarityRaw", semantic.docSimilarityRaw);
+                block.put("docSimilarityMeanPool", semantic.docSimilarityMeanPool);
+                block.put("docTopK", semantic.docTopK);
                 block.put("docSimilarityScaled", semantic.docSimilarityScaled);
                 block.put("skillCoverage", semantic.skillCoverage);
                 block.put("semanticScore", semantic.semanticScore);
@@ -253,7 +255,10 @@ public class ApplicationService {
                     mm.put("skill", m.skill);
                     mm.put("importance", m.importance == null ? null : m.importance.name());
                     mm.put("cosine", Math.round(m.cosine * 1000.0) / 1000.0);
+                    // Snippet is the quote the model copied from the resume,
+                    // never the opening of the chunk it came from.
                     mm.put("snippet", m.snippet);
+                    mm.put("verified", m.verified);
                     matches.add(mm);
                 }
                 block.put("matches", matches);
@@ -274,8 +279,9 @@ public class ApplicationService {
                 if (m.skill == null) {
                     continue;
                 }
-                recs.add("Your resume suggests experience with " + m.skill + " ('" + m.snippet
-                        + "'). Add the exact keyword '" + m.skill + "' so ATS systems can detect it.");
+                String quote = m.snippet == null || m.snippet.isBlank() ? "see your resume section" : m.snippet;
+                recs.add("Your resume suggests experience with " + m.skill + " (\"" + quote
+                        + "\"). Add the exact keyword '" + m.skill + "' so ATS systems can detect it.");
             }
         }
         return recs;

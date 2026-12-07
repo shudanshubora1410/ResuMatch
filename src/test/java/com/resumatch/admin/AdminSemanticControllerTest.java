@@ -29,7 +29,9 @@ class AdminSemanticControllerTest {
         int calls;
 
         CountingCalibrationService() {
-            super(null, null, null, null, null, null, null, null, new SemanticProperties());
+            // Ten collaborators; this test only cares about the gate and the role check.
+            super(null, null, null, null, null, null, null, null,
+                    new SemanticProperties(), null, null);
         }
 
         @Override

@@ -59,6 +59,16 @@ public class AiService {
     private final Map<String, double[]> embeddingCache;
     private final int embedCacheEntries;
 
+    /** Best-effort record of why the last chat/embed call failed. Diagnostics only. */
+    private final AiFailureRecorder failures = new AiFailureRecorder();
+
+    /**
+     * Batch embed calls that actually reached the provider. A cache hit does
+     * not count, which is what makes this a useful quota number.
+     */
+    private final java.util.concurrent.atomic.AtomicInteger providerEmbedCalls =
+            new java.util.concurrent.atomic.AtomicInteger();
+
     @Autowired
     public AiService(List<AiProvider> discoveredProviders,
                      @Value("${resumatch.ai.chat-provider:gemini}") String chatProvider,
@@ -121,19 +131,33 @@ public class AiService {
      * Generate text. Never throws: any provider error becomes an empty result.
      */
     public Optional<String> generate(String systemPrompt, String userPrompt, double temperature, int maxTokens) {
+        return generate(systemPrompt, userPrompt, temperature, maxTokens, 0);
+    }
+
+    /**
+     * Generate text with a per-call timeout in seconds (0 = the provider
+     * default). Used by the semantic verifier, which must not wait 60 s for a
+     * score the user is looking at.
+     */
+    public Optional<String> generate(String systemPrompt, String userPrompt, double temperature,
+                                     int maxTokens, int timeoutSeconds) {
         if (NONE.equals(chatProviderName)) {
             // Explicitly disabled by configuration: no primary, no fallback.
             return Optional.empty();
         }
         AiProvider primary = providers.get(chatProviderName);
         if (primary != null && primary.isConfigured()) {
-            Optional<String> out = tryGenerate(primary, systemPrompt, userPrompt, temperature, maxTokens);
+            Optional<String> out = tryGenerate(primary, systemPrompt, userPrompt,
+                    temperature, maxTokens, timeoutSeconds);
             if (out.isPresent()) {
                 return out;
             }
             log.warn("ai: primary chat provider '{}' returned nothing", primary.name());
+            primary.reportFailure(failures, AiFailureRecorder.chatKey());
         } else {
             log.warn("ai: chat provider '{}' is not configured", chatProviderName);
+            failures.record(AiFailureRecorder.chatKey(),
+                    "chat provider '" + chatProviderName + "' is not configured", 0);
         }
 
         if (!fallbackEnabled) {
@@ -144,7 +168,8 @@ public class AiService {
                 continue;
             }
             log.info("ai: falling back to chat provider '{}'", candidate.name());
-            Optional<String> out = tryGenerate(candidate, systemPrompt, userPrompt, temperature, maxTokens);
+            Optional<String> out = tryGenerate(candidate, systemPrompt, userPrompt,
+                    temperature, maxTokens, timeoutSeconds);
             if (out.isPresent()) {
                 return out;
             }
@@ -154,14 +179,48 @@ public class AiService {
     }
 
     private Optional<String> tryGenerate(AiProvider provider, String systemPrompt, String userPrompt,
-                                         double temperature, int maxTokens) {
+                                         double temperature, int maxTokens, int timeoutSeconds) {
         try {
-            return provider.generate(systemPrompt, userPrompt, temperature, maxTokens);
+            return timeoutSeconds > 0
+                    ? provider.generate(systemPrompt, userPrompt, temperature, maxTokens, timeoutSeconds)
+                    : provider.generate(systemPrompt, userPrompt, temperature, maxTokens);
         } catch (RuntimeException e) {
             log.warn("ai: provider '{}' threw {} — treating as failure",
                     provider.name(), e.getClass().getSimpleName());
+            failures.record(AiFailureRecorder.chatKey(),
+                    e.getClass().getSimpleName(), 0);
             return Optional.empty();
         }
+    }
+
+    /** Batch embed calls that reached the provider since JVM start. Cache hits excluded. */
+    public int providerEmbeddingCalls() {
+        return providerEmbedCalls.get();
+    }
+
+    /**
+     * True when this exact text is already in the embedding cache. Used by the
+     * calibration leakage check, which needs to prove a second embed of the same
+     * text costs nothing - call counters alone cannot show that.
+     */
+    public boolean hasCachedEmbedding(String text) {
+        return text != null && cacheGet(sha256(text)) != null;
+    }
+
+    /** Why did the last chat call fail? Null when there is nothing recorded. */
+    public String lastChatFailure() {
+        return failures.describe(AiFailureRecorder.chatKey());
+    }
+
+    /** Why did the last embedding call fail? Null when there is nothing recorded. */
+    public String lastEmbedFailure() {
+        return failures.describe(AiFailureRecorder.embedKey());
+    }
+
+    /** Clear both failure slots; call before a batch that is about to be reported on. */
+    public void resetFailures() {
+        failures.clear(AiFailureRecorder.chatKey());
+        failures.clear(AiFailureRecorder.embedKey());
     }
 
     // ------------------------------------------------------------- embeddings
@@ -186,9 +245,14 @@ public class AiService {
         } catch (RuntimeException e) {
             log.warn("ai: provider '{}' threw {} during embed — treating as failure",
                     provider.name(), e.getClass().getSimpleName());
+            failures.record(AiFailureRecorder.embedKey(), e.getClass().getSimpleName(), 0);
             return Optional.empty();
         }
         if (fresh.isEmpty()) {
+            provider.reportFailure(failures, AiFailureRecorder.embedKey());
+            if (failures.last(AiFailureRecorder.embedKey()) == null) {
+                failures.record(AiFailureRecorder.embedKey(), "provider returned no vector", 0);
+            }
             return Optional.empty();
         }
         double[] vector = fresh.get();
@@ -232,13 +296,24 @@ public class AiService {
         if (!missingTexts.isEmpty()) {
             Optional<List<double[]>> fresh;
             try {
+                providerEmbedCalls.incrementAndGet();
                 fresh = provider.embedBatch(missingTexts);
             } catch (RuntimeException e) {
                 log.warn("ai: provider '{}' threw {} during embedBatch — treating as failure",
                         provider.name(), e.getClass().getSimpleName());
+                failures.record(AiFailureRecorder.embedKey(), e.getClass().getSimpleName(), 0);
                 return Optional.empty();
             }
             if (fresh.isEmpty() || fresh.get().size() != missingTexts.size()) {
+                fresh = Optional.empty();
+            }
+            if (fresh.isEmpty()) {
+                // Ask the provider to explain itself; falls back to a plain reason.
+                provider.reportFailure(failures, AiFailureRecorder.embedKey());
+                if (failures.last(AiFailureRecorder.embedKey()) == null) {
+                    failures.record(AiFailureRecorder.embedKey(),
+                            "provider returned no vectors", 0);
+                }
                 return Optional.empty();
             }
             List<double[]> vectors = fresh.get();

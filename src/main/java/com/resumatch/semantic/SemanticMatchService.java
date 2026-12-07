@@ -16,21 +16,29 @@ import java.util.Set;
  *
  * <p>Two signals are combined:</p>
  * <ol>
- *   <li><b>Document similarity</b> — resume chunk vectors vs the job text,
- *       cosine of the means, calibrated into 0-100 with FLOOR / CEIL.</li>
- *   <li><b>Skill coverage</b> — weighted exact + semantically-rescued skills
+ *   <li><b>Document similarity</b> — the mean of the top-K chunk-to-job cosines
+ *       (K = {@code doc-top-k}, default 3), calibrated into 0-100 with
+ *       FLOOR / CEIL. Top-K, not the plain mean: a plain mean drifts upward with
+ *       resume length and made a 14-chunk resume look closer to everything.</li>
+ *   <li><b>Skill coverage</b> — weighted exact + semantically-verified skills
  *       over ALL must-have and nice-to-have skills.</li>
  * </ol>
  *
- * <p>Rescue is deliberately strict after seeing real Gemini numbers: a skill is
- * only "semantically supported" when its best chunk beats SKILL_THRESHOLD
- * <em>and</em> beats the mean chunk cosine by SKILL_MARGIN. Without the margin
- * every skill that sounds like the document scored 0.69-0.74 and "Baking" was
- * rescued for a Java developer.</p>
+ * <p>Skill rescue is a two-stage pipeline, because cosine turned out to be
+ * unable to decide on its own (real paraphrase positives 0.756-0.811 against
+ * unrelated skills 0.692-0.762 — overlapping):</p>
+ * <ol>
+ *   <li><b>Retrieve</b> — any un-matched skill whose best chunk cosine reaches
+ *       CANDIDATE_THRESHOLD becomes a candidate (best first, at most MAX_CANDIDATES).</li>
+ *   <li><b>Verify</b> — one batched chat call asks the model whether each excerpt
+ *       supports the skill, and requires a verbatim quote found in the excerpt
+ *       ({@link SkillVerifier}). Anything else is not credited.</li>
+ * </ol>
  *
  * <p>If embeddings are unavailable at ANY point this returns
  * {@link SemanticResult#unavailable} and never throws — the caller keeps the
- * rule score.</p>
+ * rule score. If verification is impossible (no chat key, timeout, bad JSON)
+ * nothing is rescued, and the document score is still returned.</p>
  */
 @Service
 public class SemanticMatchService {
@@ -41,22 +49,18 @@ public class SemanticMatchService {
     static final int MAX_JOB_TEXT_CHARS = 6000;
     /** Snippets are for display only. */
     static final int SNIPPET_CHARS = TextChunker.SNIPPET_CHARS;
-    /**
-     * A single-chunk resume makes the margin test meaningless, so the threshold
-     * is raised by this much instead.
-     */
-    static final double SINGLE_CHUNK_THRESHOLD_BUMP = 0.05;
-
     /** The three query forms the calibration endpoint scores side by side. */
     public static final List<String> BUILT_IN_QUERY_TEMPLATES =
             List.of("{skill}", "Experience with {skill}", "Skills and experience: {skill}");
 
     private final AiService ai;
     private final SemanticProperties props;
+    private final SkillVerifier verifier;
 
-    public SemanticMatchService(AiService ai, SemanticProperties props) {
+    public SemanticMatchService(AiService ai, SemanticProperties props, SkillVerifier verifier) {
         this.ai = ai;
         this.props = props;
+        this.verifier = verifier;
     }
 
     public SemanticProperties properties() {
@@ -117,31 +121,55 @@ public class SemanticMatchService {
         }
         List<double[]> vectors = embedded.get();
 
-        // ---- a) document similarity -----------------------------------------
+        // ---- a) document similarity (top-K pooling) --------------------------
         List<double[]> chunkVectors = vectors.subList(0, chunks.size());
-        double[] resumeVector = VectorMath.mean(chunkVectors);
         double[] jobVector = vectors.get(chunks.size());
-        if (resumeVector == null) {
+        // Mean pooling is kept for the calibration report only; it is length-dependent.
+        double[] resumeVector = VectorMath.mean(chunkVectors);
+        double meanPool = resumeVector == null ? 0.0 : VectorMath.cosine(resumeVector, jobVector);
+        double rawCos = VectorMath.topKMean(chunkVectors, jobVector, props.getDocTopK());
+        if (chunkVectors.isEmpty()) {
             return SemanticResult.unavailable("embed-failed");
         }
-        double rawCos = VectorMath.cosine(resumeVector, jobVector);
         double scaled = calibrate(rawCos);
 
-        // ---- b) skill rescue -------------------------------------------------
-        boolean singleChunk = chunkVectors.size() == 1;
-        double threshold = props.getSkillThreshold() + (singleChunk ? SINGLE_CHUNK_THRESHOLD_BUMP : 0.0);
-        List<SemanticResult.SemanticMatch> matches = new ArrayList<>();
-        java.util.Map<String, SemanticResult.SemanticMatch> bySkill = new java.util.HashMap<>();
+        // ---- b) skill rescue: retrieve, then verify ---------------------------
+        List<SkillVerifier.Candidate> candidates = new ArrayList<>();
+        java.util.Map<String, SkillQuery> queryBySkill = new java.util.HashMap<>();
+        java.util.Map<String, Score> scoreBySkill = new java.util.HashMap<>();
         for (int i = 0; i < unresolved.size(); i++) {
             SkillQuery skill = unresolved.get(i);
             double[] skillVector = vectors.get(chunks.size() + 1 + i);
             Score score = scoreAgainstChunks(skillVector, chunkVectors);
-            if (score.rescued(threshold, props.getSkillMargin(), singleChunk)) {
-                SemanticResult.SemanticMatch match = new SemanticResult.SemanticMatch(
-                        skill.name, skill.importance, score.best, TextChunker.snippet(chunks.get(score.bestIndex)));
-                matches.add(match);
-                bySkill.put(normalise(skill.name), match);
+            scoreBySkill.put(normalise(skill.name), score);
+            queryBySkill.put(normalise(skill.name), skill);
+            if (score.best >= props.getCandidateThreshold()) {
+                candidates.add(new SkillVerifier.Candidate(skill.name,
+                        chunks.get(score.bestIndex), score.best));
             }
+        }
+        // Highest cosine first, then cap: the prompt should carry the best leads.
+        candidates.sort((a, b) -> Double.compare(b.cosine(), a.cosine()));
+        if (candidates.size() > props.getMaxCandidates()) {
+            candidates = new ArrayList<>(candidates.subList(0, props.getMaxCandidates()));
+        }
+        java.util.Map<String, SkillVerifier.Verification> verified = verifier.verify(candidates);
+
+        List<SemanticResult.SemanticMatch> matches = new ArrayList<>();
+        java.util.Map<String, SemanticResult.SemanticMatch> bySkill = new java.util.HashMap<>();
+        for (SkillVerifier.Candidate candidate : candidates) {
+            SkillVerifier.Verification decision = verified.get(candidate.skill());
+            if (decision == null || !decision.supported()) {
+                continue;
+            }
+            SkillQuery skill = queryBySkill.get(normalise(candidate.skill()));
+            Score score = scoreBySkill.get(normalise(candidate.skill()));
+            // The UI shows the verified quote, not the opening of the chunk.
+            SemanticResult.SemanticMatch match = new SemanticResult.SemanticMatch(
+                    candidate.skill(), skill == null ? null : skill.importance,
+                    score == null ? candidate.cosine() : score.best, decision.evidence());
+            matches.add(match);
+            bySkill.put(normalise(candidate.skill()), match);
         }
         matches.sort((a, b) -> Double.compare(b.cosine, a.cosine));
 
@@ -169,6 +197,8 @@ public class SemanticMatchService {
         SemanticResult result = new SemanticResult();
         result.available = true;
         result.docSimilarityRaw = round4(rawCos);
+        result.docSimilarityMeanPool = round4(meanPool);
+        result.docTopK = props.getDocTopK();
         result.docSimilarityScaled = round1(scaled);
         result.skillCoverage = round1(clamp(coverage, 0, 100));
         result.semanticScore = round1(clamp(semanticScore, 0, 100));
@@ -238,8 +268,6 @@ public class SemanticMatchService {
             out.failed = true;
             return out;
         }
-        boolean single = chunkVectors.size() == 1;
-        double threshold = props.getSkillThreshold() + (single ? SINGLE_CHUNK_THRESHOLD_BUMP : 0.0);
         for (int f = 0; f < forms.size(); f++) {
             Score score = scoreAgainstChunks(embedded.get().get(f), chunkVectors);
             out.byForm.add(new SkillForm(
@@ -249,7 +277,8 @@ public class SemanticMatchService {
                     round4(score.mean),
                     round4(score.best - score.mean),
                     TextChunker.snippet(chunks.get(score.bestIndex)),
-                    score.rescued(threshold, props.getSkillMargin(), single)));
+                    score.bestIndex,
+                    score.best >= props.getCandidateThreshold()));
         }
         return out;
     }
@@ -292,20 +321,11 @@ public class SemanticMatchService {
         return score;
     }
 
-    /** The rescue decision, in one place so tests and callers agree. */
+    /** Best / mean cosine of one skill query against every chunk. */
     static final class Score {
         double best = -1.0;
         double mean = 0.0;
         int bestIndex = 0;
-
-        boolean rescued(double threshold, double margin, boolean singleChunk) {
-            if (best < threshold) {
-                return false;
-            }
-            // With one chunk every query is its own mean, so the margin test
-            // cannot discriminate; the caller already bumped the threshold.
-            return singleChunk || (best - mean) >= margin;
-        }
     }
 
     /** Per-skill result across the built-in query forms (calibration only). */
@@ -325,19 +345,28 @@ public class SemanticMatchService {
         public final String query;
         public final double bestChunkCosine;
         public final double meanChunkCosine;
-        public final double margin;
+        /**
+         * {@code best - mean}. Reported for diagnosis only - it used to be a
+         * rescue rule and is not one any more: real paraphrases had margins of
+         * 0.005-0.035, so the rule rejected every true positive.
+         */
+        public final double spread;
         public final String bestChunkSnippet;
-        public final boolean wouldRescue;
+        /** Index of the chunk the best cosine came from, so callers can send it to the verifier. */
+        public final int bestChunkIndex;
+        /** True when this skill would be sent to the chat verifier (best >= CANDIDATE_THRESHOLD). */
+        public final boolean candidate;
 
-        SkillForm(String template, String query, double best, double mean, double margin,
-                  String snippet, boolean wouldRescue) {
+        SkillForm(String template, String query, double best, double mean, double spread,
+                  String snippet, int bestChunkIndex, boolean candidate) {
             this.template = template;
             this.query = query;
             this.bestChunkCosine = best;
             this.meanChunkCosine = mean;
-            this.margin = margin;
+            this.spread = spread;
             this.bestChunkSnippet = snippet;
-            this.wouldRescue = wouldRescue;
+            this.bestChunkIndex = bestChunkIndex;
+            this.candidate = candidate;
         }
     }
 
