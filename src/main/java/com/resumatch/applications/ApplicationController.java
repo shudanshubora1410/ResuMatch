@@ -2,14 +2,17 @@ package com.resumatch.applications;
 
 import com.resumatch.ats.CompanyScoreEntity;
 import com.resumatch.ats.CompanyScoreRepository;
+import com.resumatch.ats.CompanyScoreService;
 import com.resumatch.auth.AuthService;
 import com.resumatch.common.ApiResponse;
 import com.resumatch.common.ApplicationStatus;
 import com.resumatch.common.AuthContext;
+import com.resumatch.jobs.JobPostingEntity;
 import com.resumatch.jobs.JobPostingRepository;
 import com.resumatch.jobs.JobSkillRepository;
 import com.resumatch.resume.ResumeExtractionEntity;
 import com.resumatch.resume.ResumeExtractionRepository;
+import com.resumatch.user.CompanyRepository;
 import com.resumatch.user.UserEntity;
 import jakarta.servlet.http.HttpSession;
 import org.springframework.web.bind.annotation.*;
@@ -27,6 +30,8 @@ public class ApplicationController {
     private final JobPostingRepository jobRepo;
     private final JobSkillRepository jobSkillRepo;
     private final ResumeExtractionRepository extractionRepo;
+    private final CompanyRepository companyRepo;
+    private final com.resumatch.semantic.SemanticProperties semanticProperties;
 
     public ApplicationController(ApplicationService appService,
                                  ApplicationRepository appRepo,
@@ -35,7 +40,10 @@ public class ApplicationController {
                                  AuthService authService,
                                  JobPostingRepository jobRepo,
                                  JobSkillRepository jobSkillRepo,
-                                 ResumeExtractionRepository extractionRepo) {
+                                 ResumeExtractionRepository extractionRepo,
+                                 CompanyRepository companyRepo,
+                                 com.resumatch.semantic.SemanticProperties semanticProperties) {
+        this.semanticProperties = semanticProperties;
         this.appService = appService;
         this.appRepo = appRepo;
         this.historyRepo = historyRepo;
@@ -44,6 +52,7 @@ public class ApplicationController {
         this.jobRepo = jobRepo;
         this.jobSkillRepo = jobSkillRepo;
         this.extractionRepo = extractionRepo;
+        this.companyRepo = companyRepo;
     }
 
     @PostMapping("/api/seeker/jobs/{jobId}/apply")
@@ -120,10 +129,66 @@ public class ApplicationController {
             m.put("missingSkills", cs.getMissingSkills());
             m.put("recommendations", cs.getRecommendations());
             m.put("explanation", cs.explanationJson);
+            // Phase 2e: display-only facts (label, one-line summary, AI skills with
+            // quotes, plain recommendations, staleness). No number here is new.
+            m.put("display", displayOf(cs, job));
             out.add(m);
         }
         out.sort((a, b) -> Double.compare((Double) b.get("totalScore"), (Double) a.get("totalScore")));
         return ApiResponse.ok(out);
+    }
+
+    /**
+     * Recomputes the logged-in seeker's OWN scores, one application at a time.
+     *
+     * <p>Sequential on purpose: each application can make one embedding batch
+     * and one chat call, and firing them in parallel is what drew a wall of 503s
+     * in Phase 2d. If the AI half fails for one application the rule-only score
+     * for that one is kept and the sweep carries on - a refresh must never leave
+     * a seeker with fewer scores than they started with.</p>
+     *
+     * <p>Scoping is by the session's user id only. There is no seeker id in the
+     * request, so one seeker cannot refresh (or even discover) another's
+     * applications.</p>
+     */
+    @PostMapping("/api/seeker/company-scores/refresh")
+    public ApiResponse<Map<String, Object>> refreshCompanyScores(
+            @RequestParam(required = false) Long applicationId,
+            HttpSession session) {
+        UserEntity u = authService.requireUser(session);
+        AuthContext.requireRole(session, "SEEKER");
+        var apps = appRepo.findBySeekerIdOrderByAppliedAtDesc(u.id);
+        // Optional single-application mode. The page walks its own list one at a
+        // time so it can say "Refreshing 3 of 7…" honestly instead of guessing.
+        // Filtering happens AFTER the seeker-scoped query, so an application id
+        // belonging to someone else simply matches nothing.
+        if (applicationId != null) {
+            apps = apps.stream().filter(a -> a.id.equals(applicationId)).toList();
+        }
+        int total = apps.size();
+        int refreshed = 0;
+        List<String> failed = new ArrayList<>();
+        for (var a : apps) {
+            var ex = extractionRepo.findFirstByResumeVersionIdOrderByCreatedAtDesc(a.resumeVersionId)
+                    .orElse(null);
+            if (ex == null) {
+                failed.add("application " + a.id + ": no parsed resume");
+                continue;
+            }
+            try {
+                appService.computeAndStoreCompanyScore(a, ex, null);
+                refreshed++;
+            } catch (RuntimeException e) {
+                // Keep the row that is already there; say which one did not update.
+                failed.add("application " + a.id + ": " + e.getClass().getSimpleName());
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("total", total);
+        out.put("refreshed", refreshed);
+        out.put("failed", failed);
+        out.put("scoringVersion", CompanyScoreService.SCORING_VERSION);
+        return ApiResponse.ok("Scores refreshed", out);
     }
 
     @PostMapping("/api/seeker/simulate-score")
@@ -143,6 +208,11 @@ public class ApplicationController {
         var app = appRepo.findByJobIdAndSeekerId(jobId, u.id).orElse(null);
         var job = jobRepo.findById(jobId).orElseThrow();
         var ex = extractionRepo.findFirstByResumeVersionIdOrderByCreatedAtDesc(resumeVersionId).orElseThrow();
+        // Baseline and projection are computed in the SAME request, from the same
+        // resume: the "now" number the page shows can never disagrees with the
+        // "with X" number next to it because a stored score drifted in between.
+        // Neither run writes anything.
+        Map<String, Object> dto;
         if (app == null) {
             // transient application object - never saved, used only so the
             // scoring code has the jobId / resumeVersionId it needs
@@ -151,11 +221,17 @@ public class ApplicationController {
             transientApp.jobId = jobId;
             transientApp.resumeVersionId = resumeVersionId;
             transientApp.status = ApplicationStatus.APPLIED;
+            var baseline = appService.computeCompanyScore(transientApp, ex, List.of());
             var out = appService.computeCompanyScore(transientApp, ex, hypothetical);
-            return ApiResponse.ok(toSimDto(out, job.title));
+            dto = toSimDto(out, job.title);
+            dto.put("baselineTotal", baseline.total);
+        } else {
+            var baseline = appService.computeCompanyScore(app, ex, List.of());
+            var out = appService.computeCompanyScore(app, ex, hypothetical);
+            dto = toSimDto(out, job.title);
+            dto.put("baselineTotal", baseline.total);
         }
-        var out = appService.computeCompanyScore(app, ex, hypothetical);
-        return ApiResponse.ok(toSimDto(out, job.title));
+        return ApiResponse.ok(dto);
     }
 
     /**
@@ -197,11 +273,29 @@ public class ApplicationController {
         }
     }
 
+    /**
+     * The display block for one stored score. Every field is derived from the
+     * row that already exists; nothing is recomputed here.
+     */
+    private Map<String, Object> displayOf(CompanyScoreEntity cs, JobPostingEntity job) {
+        String companyName = null;
+        if (job != null && job.companyId != null) {
+            companyName = companyRepo.findById(job.companyId).map(c -> c.companyName).orElse(null);
+        }
+        List<com.resumatch.jobs.JobSkillEntity> skills =
+                job == null ? List.of() : jobSkillRepo.findByJobId(job.id);
+        Map<String, Object> display = ScoreDisplay.view(cs, job, skills, companyName,
+                CompanyScoreService.SCORING_VERSION, semanticProperties.getHybridWeight());
+        display.put("companyName", companyName);
+        return display;
+    }
+
     private Map<String, Object> toSimDto(com.resumatch.ats.CompanyScoreService.ScoreOutput out, String jobTitle) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("jobTitle", jobTitle);
         m.put("total", out.total);
         m.put("ruleScore", out.ruleScore);
+        m.put("baseScore", out.baseScore);
         m.put("semanticScore", out.semanticScore);
         m.put("semanticAvailable", out.semanticAvailable);
         // Same shape as the other endpoints: semanticMatches is always a LIST of

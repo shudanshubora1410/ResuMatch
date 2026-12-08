@@ -59,6 +59,31 @@ function escapeHtml(s) {
 }
 
 function fmtPct(v) { return (Math.round((v || 0) * 10) / 10).toFixed(1); }
+
+/**
+ * Whole numbers for anything a person reads on a score page.
+ *
+ * Phase 2e: "36.3 / 100" and "97.0" read like machine output. Scores are still
+ * stored and compared with one decimal (that is what ranking uses); rounding
+ * happens here, at the last moment, and nowhere else.
+ */
+function fmtScore(v) {
+  if (v === null || v === undefined || v === '' || isNaN(Number(v))) return '—';
+  return String(Math.round(Number(v)));
+}
+
+/** The same four labels the backend derives, so both sides cannot drift. */
+function matchLabel(score) {
+  const v = Number(score) || 0;
+  if (v >= 85) return 'Strong match';
+  if (v >= 70) return 'Good match';
+  if (v >= 50) return 'Fair match';
+  return 'Weak match';
+}
+
+function matchLabelKey(score) {
+  return matchLabel(score).split(' ')[0].toLowerCase();
+}
 function fmtDate(iso) {
   if (!iso) return '';
   try { return new Date(iso).toLocaleString(); } catch (_) { return iso; }

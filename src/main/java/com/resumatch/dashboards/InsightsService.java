@@ -116,6 +116,9 @@ public class InsightsService {
                     m.put("appsAnalyzed", appsAnalyzed);
                     int pct = appsAnalyzed == 0 ? 0 : Math.round(100f * e.getValue() / appsAnalyzed);
                     m.put("missingPct", pct);
+                    // Phase 2e: the sentence the page shows instead of a bare "14%".
+                    m.put("label", "Asked for by " + e.getValue() + " of your " + appsAnalyzed
+                            + (appsAnalyzed == 1 ? " job" : " jobs"));
                     top.add(m);
                 });
         Map<String, Object> out = new LinkedHashMap<>();

@@ -102,6 +102,14 @@ CREATE TABLE IF NOT EXISTS `company_scores` (
   `rule_score` double DEFAULT NULL,
   `semantic_score` double DEFAULT NULL,
   `semantic_available` tinyint(1) DEFAULT NULL,
+  -- Phase 2e staleness + display. All nullable on purpose: rows written before
+  -- this existed are treated as "older version". Existing databases need
+  -- migrations/phase2e-score-version.sql instead.
+  `scoring_version` int DEFAULT NULL,
+  `base_score` double DEFAULT NULL,
+  `legacy_recommendations_json` longtext COLLATE utf8mb4_unicode_ci,
+  `ai_skills_json` longtext COLLATE utf8mb4_unicode_ci,
+  `ai_note` varchar(300) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   PRIMARY KEY (`id`),
   -- One score row per application. Without this, the What-if simulator could
   -- insert a second row for the same application and the recruiter's applicant

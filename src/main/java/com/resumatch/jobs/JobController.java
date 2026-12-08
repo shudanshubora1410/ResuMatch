@@ -21,6 +21,8 @@ public class JobController {
     private final JobService jobService;
     private final JobPostingRepository jobRepo;
     private final JobSkillRepository skillRepo;
+    private final com.resumatch.user.CompanyRepository companyRepo;
+    private final com.resumatch.semantic.SemanticProperties semanticProperties;
     private final AuthService authService;
     private final ApplicationRepository applicationRepo;
     private final CompanyScoreRepository companyScoreRepo;
@@ -30,13 +32,17 @@ public class JobController {
                          JobSkillRepository skillRepo,
                          AuthService authService,
                          ApplicationRepository applicationRepo,
-                         CompanyScoreRepository companyScoreRepo) {
+                         CompanyScoreRepository companyScoreRepo,
+                         com.resumatch.user.CompanyRepository companyRepo,
+                         com.resumatch.semantic.SemanticProperties semanticProperties) {
         this.jobService = jobService;
         this.jobRepo = jobRepo;
         this.skillRepo = skillRepo;
         this.authService = authService;
         this.applicationRepo = applicationRepo;
         this.companyScoreRepo = companyScoreRepo;
+        this.companyRepo = companyRepo;
+        this.semanticProperties = semanticProperties;
     }
 
     @PostMapping
@@ -137,6 +143,23 @@ public class JobController {
             m.put("missingSkills", cs == null ? null : cs.getMissingSkills());
             m.put("recommendations", cs == null ? null : cs.getRecommendations());
             m.put("explanation", cs == null ? null : cs.explanationJson);
+            // Phase 2e: same display block the seeker sees (label, plain summary,
+            // AI-found skills with quotes, plain recommendations, staleness).
+            // Derived from the stored row; nothing is recomputed.
+            if (cs != null) {
+                try {
+                    List<JobSkillEntity> jobSkills = skillRepo.findByJobId(j.id);
+                    String companyName = j.companyId == null ? null : companyRepo.findById(j.companyId)
+                            .map(c -> c.companyName).orElse(null);
+                    Map<String, Object> display = com.resumatch.applications.ScoreDisplay.view(
+                            cs, j, jobSkills, companyName, com.resumatch.ats.CompanyScoreService.SCORING_VERSION,
+                            semanticProperties.getHybridWeight());
+                    display.put("companyName", companyName);
+                    m.put("display", display);
+                } catch (RuntimeException ignored) {
+                    // Display data must never break the applicant list.
+                }
+            }
             out.add(m);
         }
         if ("oldest".equalsIgnoreCase(sort)) {

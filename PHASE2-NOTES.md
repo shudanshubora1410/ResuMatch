@@ -423,3 +423,75 @@ The cache is per process and dies with it; vectors are never persisted to the DB
   trimmed to 140 chars so they cannot leak a whole paragraph into the UI.
 * Retries are transport-level only (`RetryPolicy`); the scoring logic itself
   never retries and never changes a decision based on how often it was retried.
+
+---
+
+## 8. Phase 2e — the My Scores page, in plain words
+
+Phase 2e changed **no scoring formula, threshold or weight**. It changed what the
+page says and how it says it. `CompanyScoreService` is byte-for-byte untouched,
+and its tests still pass unmodified.
+
+### What the page shows now
+
+* **Left column**, one card per applied job: job title, company, the score as a
+  whole number, and a coloured label — 85+ Strong match, 70–84 Good match,
+  50–69 Fair match, below 50 Weak match. The old `MUST 50.0 · NICE 20.0` line is
+  gone; it was internal weighting leaking into a job seeker's screen.
+* **Detail panel**: one big whole number, the same label, and one sentence
+  ("You have 2 of 3 required skills. Biggest gap: Docker."). Everything else —
+  rule score, semantic score, per-part breakdown — lives behind a
+  collapsed-by-default **How was this calculated?**, which opens with the
+  weight sentence read from `resumatch.semantic.hybrid-weight` (70/30 by
+  default) rather than a hardcoded claim.
+* **Required / Bonus skills** replace must-have / nice-to-have, with
+  "Required skills: you have 2 of 3" and matched / missing chips.
+* **Skills the AI found in your resume** appears only when at least one skill
+  was *verified* by the chat model. Each row is a chip plus the verbatim quote
+  the checker read. A skill with no usable quote shows the chip alone — never a
+  resume chunk, never a similarity percentage.
+* **What would raise this score**: at most five lines, de-duplicated, no resume
+  snippets. Missing required skills are chips; the sentences are plain
+  ("Add Docker to your Skills section if you have used it - this job requires
+  it."). A skill the AI found but never as a keyword gets the gentler line
+  ("Your resume shows X but never uses the word. Add 'X' so ATS software can
+  find it.").
+* **Skills worth adding** (was "Skills gap"): the top five, said as
+  "Asked for by 3 of your 7 jobs" instead of a percentage.
+
+### Stale scores and the refresh button
+
+Every score row now carries `scoring_version`. The constant lives in
+`CompanyScoreService.SCORING_VERSION` (2 for this phase). A row scored by an
+older version shows a grey "Calculated on 8 Dec 2026 with an older version."
+in the detail panel and a quiet marker in the list.
+
+**Refresh my scores** (`POST /api/seeker/company-scores/refresh`) recomputes
+only the logged-in seeker's own applications, one at a time (no parallel AI
+calls), through the existing hybrid `computeCompanyScore`. If the AI half fails
+for one job, that job keeps its previous score and the sweep carries on; the
+response reports `failed`. The page calls it once per application so the
+progress line ("Refreshing 3 of 7…") is the truth rather than an estimate, then
+reloads the list.
+
+### Schema, additive only
+
+`company_scores` gains `scoring_version`, `base_score`, `ai_skills_json`,
+`legacy_recommendations_json` and `ai_note`. All five are nullable; existing
+rows are untouched and simply count as an older version.
+`migrations/phase2e-score-version.sql` covers MySQL installations that already
+have the phase-2 columns.
+
+### Why "two numbers on screen" can't disagree
+
+The simulator computes its baseline and its projection in the **same request**,
+from the same resume, and writes nothing. The "now" number next to "with X" is
+therefore never a stale stored score.
+
+### What it deliberately does not do
+
+* No backfill: old rows keep the number they were given and are labelled stale.
+* No new scoring path: refresh calls the same method a first-time application
+  calls.
+* No AI requirement: with AI disabled the page says only "AI check unavailable,
+  score uses keywords only." and everything else works.

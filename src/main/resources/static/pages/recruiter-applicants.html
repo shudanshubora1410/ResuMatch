@@ -104,7 +104,7 @@
       alert('Analytics\n\nTotal: ' + r.data.totalApplicants +
             '\nShortlisted: ' + r.data.shortlisted +
             '\nRejected: ' + r.data.rejected +
-            '\nAvg score: ' + fmtPct(r.data.averageScore) +
+            '\nAvg score: ' + fmtScore(r.data.averageScore) +
             '\nTop missing: ' + (r.data.topMissingSkills || []).map(s => s.skill + ' (' + s.count + ')').join(', '));
     });
 
@@ -132,9 +132,8 @@
             <div class="rank">#${(i + 1).toString().padStart(2, '0')}</div>
             <div class="name">Seeker #${a.seekerId}<span class="id">applied ${when}</span></div>
             <div class="dossier-score">
-              <div class="num ${cls}">${ts == null ? '—' : fmtPct(ts)}</div>
-              <div class="lbl">${ts == null ? 'no score' : 'final · of 100'}</div>
-              <div class="lbl" style="font-size: 0.72rem; opacity: 0.8;">rule ${a.ruleScore == null ? '—' : fmtPct(a.ruleScore)}${a.semanticAvailable ? ' · sem ' + fmtPct(a.semanticScore) + ' (AI)' : ''}</div>
+              <div class="num ${cls}">${ts == null ? '—' : fmtScore(ts)}</div>
+              <div class="lbl">${ts == null ? 'no score' : (a.display && a.display.label ? a.display.label : matchLabel(ts))}</div>
             </div>
             <div class="dossier-meta"><span class="tag ${a.status}">${a.status.replace('_', ' ')}</span></div>
             <div class="dossier-actions">
@@ -192,25 +191,24 @@
       document.getElementById('drawerBody').innerHTML = `
         <div class="drawer-score">
           <div class="score-ring" style="--pct:${total || 0}; width: 120px; height: 120px;">
-            <div style="text-align:center"><div class="num">${total == null ? '—' : fmtPct(total)}</div><div class="lbl">final / 100</div></div>
+            <div style="text-align:center"><div class="num">${total == null ? '—' : fmtScore(total)}</div><div class="lbl">${total == null ? 'no score' : matchLabel(total)}</div></div>
           </div>
           <div style="flex:1 1 0; min-width:0;">
             ${scoreSplitHtml(app)}
-            <div class="ss-row"><span>Must-have</span><span class="bar"><i style="width:${(exp.mustHave && exp.mustHave.score || 0)/50*100}%"></i></span><span class="val">${fmtPct(exp.mustHave && exp.mustHave.score || 0)} / 50</span></div>
-            <div class="ss-row"><span>Nice-to-have</span><span class="bar"><i style="width:${(exp.niceToHave && exp.niceToHave.score || 0)/20*100}%"></i></span><span class="val">${fmtPct(exp.niceToHave && exp.niceToHave.score || 0)} / 20</span></div>
-            <div class="ss-row"><span>Experience</span><span class="bar"><i style="width:${(exp.experience && exp.experience.score || 0)/15*100}%"></i></span><span class="val">${fmtPct(exp.experience && exp.experience.score || 0)} / 15</span></div>
-            <div class="ss-row"><span>Education</span><span class="bar"><i style="width:${(exp.education && exp.education.score || 0)/5*100}%"></i></span><span class="val">${fmtPct(exp.education && exp.education.score || 0)} / 5</span></div>
-            <div class="ss-row"><span>Formatting</span><span class="bar"><i style="width:${(exp.formatting && exp.formatting.score || 0)/10*100}%"></i></span><span class="val">${fmtPct(exp.formatting && exp.formatting.score || 0)} / 10</span></div>
+            <div class="ss-row"><span>Required skills</span><span class="bar"><i style="width:${(exp.mustHave && exp.mustHave.score || 0)/50*100}%"></i></span><span class="val">${fmtScore(exp.mustHave && exp.mustHave.score || 0)} / 50</span></div>
+            <div class="ss-row"><span>Bonus skills</span><span class="bar"><i style="width:${(exp.niceToHave && exp.niceToHave.score || 0)/20*100}%"></i></span><span class="val">${fmtScore(exp.niceToHave && exp.niceToHave.score || 0)} / 20</span></div>
+            <div class="ss-row"><span>Experience</span><span class="bar"><i style="width:${(exp.experience && exp.experience.score || 0)/15*100}%"></i></span><span class="val">${fmtScore(exp.experience && exp.experience.score || 0)} / 15</span></div>
+            <div class="ss-row"><span>Education</span><span class="bar"><i style="width:${(exp.education && exp.education.score || 0)/5*100}%"></i></span><span class="val">${fmtScore(exp.education && exp.education.score || 0)} / 5</span></div>
+            <div class="ss-row"><span>Formatting</span><span class="bar"><i style="width:${(exp.formatting && exp.formatting.score || 0)/10*100}%"></i></span><span class="val">${fmtScore(exp.formatting && exp.formatting.score || 0)} / 10</span></div>
           </div>
         </div>
 
-        <h4 style="margin-top: 24px; font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em;">Matched · must have</h4>
+        <h4 style="margin-top: 24px; font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em;">Required skills they have</h4>
         <div class="chips">${(m.mustHave || []).map(x => `<span class="chip match">${escapeHtml(x)}</span>`).join('') || '<span class="muted">none</span>'}</div>
-        <h4 style="margin-top: 16px; font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em;">Missing · must have</h4>
+        <h4 style="margin-top: 16px; font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em;">Required skills they do not have</h4>
         <div class="chips">${(ms.mustHave || []).map(x => `<span class="chip miss">${escapeHtml(x)}</span>`).join('') || '<span class="muted">none</span>'}</div>
 
-        <h4 style="margin-top: 24px; font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em;">Recommendations</h4>
-        ${(app.recommendations || []).map((r, i) => '<div class="recommendation"><span class="idx">' + (i+1) + '</span><div>' + escapeHtml(r) + '</div></div>').join('')}
+        ${recsHtml(app)}
 
         <h4 style="margin-top: 24px; font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em;">Status history</h4>
         <ul style="list-style: none; padding: 0; margin: 0; font-size: 0.9rem;">
@@ -242,36 +240,51 @@
       `;
       document.getElementById('drawer').classList.add('open');
     }
-    // Phase 2: rule / semantic / final with an AI badge, plus the semantic
-    // matches (skill, similarity %, snippet). Reuses existing classes.
+    // The plain-language suggestions the seeker also sees. Falls back to the
+    // engine's own list for rows scored before Phase 2e, and renders nothing at
+    // all rather than an empty "Recommendations" heading.
+    function recsHtml(app) {
+      const d = app.display || {};
+      const required = d.addRequired || [];
+      const lines = (d.recommendations && d.recommendations.length)
+        ? d.recommendations
+        : (app.recommendations || []);
+      if (!required.length && !lines.length) return '';
+      return `
+        <h4 style="margin-top: 24px; font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em;">What would raise this score</h4>
+        ${required.length ? `<p class="ms-add-line">Missing required skills:
+          ${required.map(x => `<span class="chip miss">${escapeHtml(x)}</span>`).join(' ')}</p>` : ''}
+        ${lines.length ? `<ol class="ms-rec-list">${lines.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ol>` : ''}`;
+    }
+
+    // Phase 2e wording: keyword / AI / final in plain words and whole numbers,
+    // and the AI-found skills shown as chips with the quote the checker read -
+    // never a similarity percentage and never a raw resume snippet.
     function scoreSplitHtml(a) {
       const rule = a.ruleScore == null ? a.totalScore : a.ruleScore;
       const semScore = a.semanticScore;
       const avail = !!a.semanticAvailable;
-      const matches = a.semanticMatches || [];
-      const badge = '<span class="chip" style="border-color: var(--accent); color: var(--accent); font-size: 0.66rem; padding: 1px 5px; white-space: nowrap;">AI-assisted</span>';
+      const d = a.display || {};
+      const matches = (d.aiSkills && d.aiSkills.length) ? d.aiSkills : [];
       let matchesHtml = '';
-      if (avail && matches.length) {
+      if (matches.length) {
         matchesHtml = `
-          <h4 style="margin: 14px 0 8px; font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em;">Semantically supported skills</h4>
-          <div style="display: grid; gap: 6px;">
+          <h4 style="margin: 14px 0 8px; font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em;">Skills the AI found in the resume</h4>
+          <div style="display: grid; gap: 8px;">
             ${matches.map(m => `
               <div style="font-size: 0.86rem; min-width: 0;">
-                <div style="display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap;">
-                  <span class="chip match">${escapeHtml(m.skill || '')}</span>
-                  <span class="meta" style="font-family: var(--font-mono);">${(Math.round((m.cosine || 0) * 1000) / 10)}% similar</span>
-                </div>
-                <div class="muted" style="margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(m.snippet || '')}">${escapeHtml(m.snippet || '')}</div>
+                <span class="chip match">${escapeHtml(m.skill || '')}</span>
+                ${m.quote ? `<q class="ms-quote" style="margin-top:4px;">${escapeHtml(m.quote)}</q>` : ''}
               </div>`).join('')}
           </div>`;
       }
       return `
         <div class="sub-score-list" style="margin: 0 0 10px;">
-          <div class="ss-row" style="grid-template-columns: auto 1fr 46px; column-gap: 10px;"><span>Rule</span><span class="bar"><i style="width:${Math.max(0, Math.min(100, rule || 0))}%"></i></span><span class="val">${rule == null ? '—' : fmtPct(rule)}</span></div>
-          <div class="ss-row" style="grid-template-columns: auto 1fr 46px; column-gap: 10px;"><span style="white-space:nowrap;">Semantic ${badge}</span><span class="bar"><i style="width:${avail ? Math.max(0, Math.min(100, semScore || 0)) : 0}%; background: var(--accent);"></i></span><span class="val">${avail ? fmtPct(semScore) : '—'}</span></div>
-          <div class="ss-row" style="grid-template-columns: auto 1fr 46px; column-gap: 10px;"><span>Final</span><span class="bar"><i style="width:${Math.max(0, Math.min(100, a.totalScore || 0))}%"></i></span><span class="val">${a.totalScore == null ? '—' : fmtPct(a.totalScore)}</span></div>
+          <div class="ss-row" style="grid-template-columns: auto 1fr 46px; column-gap: 10px;"><span>Keywords</span><span class="bar"><i style="width:${Math.max(0, Math.min(100, rule || 0))}%"></i></span><span class="val">${rule == null ? '—' : fmtScore(rule)}</span></div>
+          <div class="ss-row" style="grid-template-columns: auto 1fr 46px; column-gap: 10px;"><span style="white-space:nowrap;">AI meaning</span><span class="bar"><i style="width:${avail ? Math.max(0, Math.min(100, semScore || 0)) : 0}%; background: var(--accent);"></i></span><span class="val">${avail ? fmtScore(semScore) : '—'}</span></div>
+          <div class="ss-row" style="grid-template-columns: auto 1fr 46px; column-gap: 10px;"><span>Final</span><span class="bar"><i style="width:${Math.max(0, Math.min(100, a.totalScore || 0))}%"></i></span><span class="val">${a.totalScore == null ? '—' : fmtScore(a.totalScore)}</span></div>
         </div>
-        ${!avail ? '<p class="meta" style="margin: 0 0 8px;">Semantic analysis unavailable — showing rule-based score only.</p>' : ''}
+        ${!avail ? '<p class="meta" style="margin: 0 0 8px;">AI check unavailable, score uses keywords only.</p>' : ''}
         ${matchesHtml}
       `;
     }

@@ -47,7 +47,7 @@
         <tr>
           <td>${escapeHtml(a.jobTitle || ('Job #' + a.jobId))}</td>
           <td><span class="tag ${a.status}">${a.status}</span></td>
-          <td>${a.totalScore == null ? '—' : fmtPct(a.totalScore)}</td>
+          <td>${a.totalScore == null ? '—' : fmtScore(a.totalScore)}</td>
           <td>${fmtDate(a.appliedAt)}</td>
           <td>${fmtDate(a.statusUpdatedAt)}</td>
         </tr>

@@ -17,6 +17,24 @@ import java.util.stream.Collectors;
 @Service
 public class CompanyScoreService {
 
+    /**
+     * The scoring formula version, bumped whenever a change could make an old
+     * row disagree with what this build would compute.
+     *
+     * <p>This is <b>not</b> a score and it does not enter any formula. It is
+     * stored with every row so the UI can say "Calculated on <date> with an older
+     * version" instead of silently presenting a stale number as current.</p>
+     *
+     * <ul>
+     *   <li>1 - the Phase 1 rule engine, and every Phase 2 row written before
+     *       this constant existed (those rows store NULL, which reads as 1).</li>
+     *   <li>2 - Phase 2e. The hybrid formula is unchanged; the bump marks rows
+     *       that carry the rule score separately ({@code base_score}), so a
+     *       future re-blend is possible without re-running the rule engine.</li>
+     * </ul>
+     */
+    public static final int SCORING_VERSION = 2;
+
     private final ObjectMapper json = new ObjectMapper();
 
     public ScoreOutput compute(ResumeExtractionEntity ex,
@@ -190,6 +208,13 @@ public class CompanyScoreService {
         // stays exactly the pure, explainable engine it was.
         /** The pure rule score. Null means "same as total" (rule-only run). */
         public Double ruleScore;
+        /**
+         * The rule-score contribution stored alongside a row so a later version
+         * can re-blend without re-running the rule engine. Equal to
+         * {@link #ruleScore} here; kept separate because the two answer
+         * different questions once a row is read back from the database.
+         */
+        public Double baseScore;
         /** Semantic sub-score; null when embeddings were unavailable. */
         public Double semanticScore;
         /** True only when a semantic score contributed to {@link #total}. */

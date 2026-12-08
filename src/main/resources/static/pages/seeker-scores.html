@@ -23,210 +23,425 @@
   </nav>
 
   <div class="container">
-    <div class="toolbar">
+    <div class="toolbar ms-toolbar">
       <div>
-        <p class="muted" style="margin:0 0 4px; font-family: var(--font-mono); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.08em;">My scores</p>
-        <h1 style="margin:0">Company-specific scores</h1>
-        <p class="muted" style="margin: 8px 0 0;">How you score against each job you've applied to, ranked by fit.</p>
+        <p class="eyebrow">My scores</p>
+        <h1 style="margin:0">How well do you fit each job?</h1>
+        <p class="muted ms-sub">One score per job you applied to, ranked by fit. Click a job to see why.</p>
+      </div>
+      <div class="ms-actions">
+        <span class="ms-progress" id="refreshProgress" role="status" aria-live="polite"></span>
+        <button class="btn primary" id="refreshBtn" type="button">Refresh my scores</button>
       </div>
     </div>
 
-    <div class="scores-layout">
-      <div class="scores-list" id="scoresList">
-        <p class="muted" style="padding: 20px; margin: 0;">Loading…</p>
-      </div>
-      <div class="score-detail" id="scoreDetail">
-        <p class="muted">Select a job on the left to see the breakdown.</p>
-      </div>
+    <div id="scoresLoading" class="ms-loading">
+      <div class="ms-skeleton"></div>
+      <div class="ms-skeleton"></div>
+      <div class="ms-skeleton"></div>
+      <p class="muted" style="margin: 12px 0 0;">Loading your scores…</p>
+    </div>
+    <div id="scoresError" class="ms-error" hidden></div>
+
+    <div class="scores-layout" id="scoresLayout" hidden>
+      <div class="scores-list" id="scoresList"></div>
+      <div class="score-detail" id="scoreDetail"></div>
     </div>
 
-    <section style="margin-top: 64px;">
-      <div class="section-title">
-        <span class="num">·</span>
-        <h2>Skills gap across your applications</h2>
-      </div>
-      <p class="muted" style="max-width: 60ch;">The must-have skills recruiters consistently look for that you haven't mentioned yet. Addressing these would lift your score across most jobs.</p>
-      <div id="skillsGap" style="margin-top: 20px;"></div>
+    <section class="ms-gap" id="skillsGapSection" hidden>
+      <h2 style="margin: 0 0 4px;">Skills worth adding</h2>
+      <p class="muted" style="margin: 0 0 20px; max-width: 60ch;">Jobs you applied to keep asking for these.</p>
+      <div id="skillsGap"></div>
     </section>
   </div>
 
   <script src="/js/app.js"></script>
   <script>
-    document.getElementById('logoutBtn').addEventListener('click', async (e) => { e.preventDefault(); await api.post('/api/auth/logout', {}); window.location.href = '/'; });
+    document.getElementById('logoutBtn').addEventListener('click', async (e) => {
+      e.preventDefault();
+      await api.post('/api/auth/logout', {});
+      window.location.href = '/';
+    });
 
     let allScores = [];
     let activeId = null;
+    let resumeVersionId = null;
 
-    async function load() {
-      const me = await requireAuth('SEEKER'); if (!me) return;
-      allScores = (await api.get('/api/seeker/company-scores')).data;
-      renderList();
-      if (allScores.length) selectScore(allScores[0].applicationId);
-      loadSkillsGap();
+    // ---------------------------------------------------------------- loading
+
+    async function load({ keepSelection } = {}) {
+      showLoading(true);
+      hideError();
+      try {
+        const me = await requireAuth('SEEKER');
+        if (!me) return;
+        const scoresRes = await api.get('/api/seeker/company-scores');
+        allScores = scoresRes.data || [];
+        showLoading(false);
+
+        if (!allScores.length) {
+          renderEmptyState();
+          return;
+        }
+        document.getElementById('scoresLayout').hidden = false;
+        renderList();
+        const keep = keepSelection && allScores.some(s => s.applicationId === activeId);
+        selectScore(keep ? activeId : allScores[0].applicationId);
+        loadSkillsGap();
+      } catch (err) {
+        showLoading(false);
+        showError('We could not load your scores. ' + (err && err.message ? err.message : 'Please try again.'));
+      }
     }
+
+    function showLoading(on) {
+      document.getElementById('scoresLoading').hidden = !on;
+    }
+
+    function showError(msg) {
+      const box = document.getElementById('scoresError');
+      box.hidden = false;
+      box.innerHTML = `<p style="margin:0 0 12px;">${escapeHtml(msg)}</p>
+        <button class="btn small" type="button" onclick="load()">Try again</button>`;
+    }
+
+    function hideError() {
+      document.getElementById('scoresError').hidden = true;
+    }
+
+    function renderEmptyState() {
+      document.getElementById('scoresLayout').hidden = true;
+      const box = document.getElementById('scoresError');
+      box.hidden = false;
+      box.className = 'ms-empty';
+      box.innerHTML = `<h3 style="margin: 0 0 8px;">No scores yet</h3>
+        <p class="muted" style="margin: 0 0 16px;">Apply to a job and we will score your resume against it.
+          You will see one score per job here, with the reasons behind it.</p>
+        <a class="btn primary" href="/pages/seeker-jobs.html">Browse jobs</a>`;
+    }
+
+    // ------------------------------------------------------------- left list
 
     function renderList() {
       const list = document.getElementById('scoresList');
       if (!allScores.length) {
-        list.innerHTML = '<p class="muted" style="padding: 20px; margin: 0;">No company scores yet. Apply to jobs to see them here.</p>';
+        list.innerHTML = '<p class="muted" style="padding: 20px; margin: 0;">No scores yet.</p>';
         return;
       }
       list.innerHTML = allScores.map(s => {
-        const ts = s.totalScore;
-        const cls = ts >= 80 ? 'high' : ts >= 50 ? 'mid' : 'low';
-        return `<div class="score-row ${activeId == s.applicationId ? 'active' : ''}" data-id="${s.applicationId}">
-          <div>
-            <div class="title">${escapeHtml(s.jobTitle || 'Job #' + s.jobId)}</div>
-            <div class="meta">Must ${fmtPct(s.mustHaveScore)} · Nice ${fmtPct(s.niceToHaveScore)}</div>
-          </div>
-          <div class="num ${cls}">${fmtPct(ts)}</div>
-        </div>`;
+        const total = Number(s.totalScore) || 0;
+        const key = matchLabelKey(total);
+        const company = (s.display && s.display.companyName) || '';
+        return `<button type="button" class="score-row ms-row ${activeId === s.applicationId ? 'active' : ''}"
+                    data-id="${s.applicationId}" aria-pressed="${activeId === s.applicationId}">
+          <span class="ms-row-main">
+            <span class="title">${escapeHtml(s.jobTitle || 'Job #' + s.jobId)}</span>
+            ${company ? `<span class="ms-row-company">${escapeHtml(company)}</span>` : ''}
+            <span class="ms-label ms-label-${key}">${matchLabel(total)}</span>
+            ${s.display && s.display.stale ? '<span class="ms-row-stale">Calculated with an older version</span>' : ''}
+          </span>
+          <span class="ms-row-score num ${key}">${fmtScore(total)}</span>
+        </button>`;
       }).join('');
-      list.querySelectorAll('.score-row').forEach(r => {
+      list.querySelectorAll('.ms-row').forEach(r => {
         r.addEventListener('click', () => selectScore(Number(r.dataset.id)));
       });
     }
+
+    // ------------------------------------------------------- detail: header
 
     async function selectScore(id) {
       activeId = id;
       const s = allScores.find(x => x.applicationId === id);
       if (!s) return;
       renderList();
-      const m = s.matchedSkills || { mustHave: [], niceToHave: [] };
-      const ms = s.missingSkills || { mustHave: [], niceToHave: [] };
-      let exp = {};
-      try { exp = JSON.parse(s.explanation || '{}'); } catch (_) {}
-      const total = s.totalScore;
-      const verdict = total >= 80 ? 'Strong match' : total >= 60 ? 'Decent match' : total >= 40 ? 'Weak match' : 'Poor match';
-      const cls = total >= 80 ? 'high' : total >= 50 ? 'mid' : 'low';
 
-      const sem = scoreSplitHtml(s);
+      const d = s.display || {};
+      const total = Number(s.totalScore) || 0;
+      const key = matchLabelKey(total);
+
       document.getElementById('scoreDetail').innerHTML = `
-        <div class="toolbar" style="margin-bottom: 8px;">
-          <div>
-            <p class="meta">${escapeHtml(s.jobTitle || 'Job #' + s.jobId)}</p>
-            <h3>${verdict}</h3>
+        <div class="ms-detail-head">
+          <div class="ms-detail-title">
+            <p class="meta">${escapeHtml(s.jobTitle || 'Job #' + s.jobId)}${d.companyName ? ' · ' + escapeHtml(d.companyName) : ''}</p>
+            <h2 class="ms-headline">${escapeHtml(d.label || matchLabel(total))}</h2>
+            <p class="ms-summary">${escapeHtml(d.summary || '')}</p>
+            ${d.stale ? `<p class="ms-stale">${escapeHtml(staleText(d))}</p>` : ''}
           </div>
-          <div class="spacer"></div>
-          <div style="text-align: right;">
-            <div style="font-family: var(--font-serif); font-size: 3rem; line-height: 1; color: var(--${cls === 'high' ? 'primary' : cls === 'mid' ? 'warn' : 'danger'});">${fmtPct(total)}</div>
-            <div class="meta">final score · of 100</div>
+          <div class="ms-big-score ms-big-${key}">
+            <span class="ms-score-num">${fmtScore(total)}</span><span class="ms-score-of">/ 100</span>
           </div>
         </div>
 
-        ${sem}
-
-        <div class="sub-score-list" style="margin: 20px 0 0;">
-          <div class="ss-row"><span>Must-have</span><span class="bar"><i style="width:${(exp.mustHave && exp.mustHave.score || 0)/50*100}%"></i></span><span class="val">${fmtPct(exp.mustHave && exp.mustHave.score || 0)} / 50</span></div>
-          <div class="ss-row"><span>Nice-to-have</span><span class="bar"><i style="width:${(exp.niceToHave && exp.niceToHave.score || 0)/20*100}%"></i></span><span class="val">${fmtPct(exp.niceToHave && exp.niceToHave.score || 0)} / 20</span></div>
-          <div class="ss-row"><span>Experience</span><span class="bar"><i style="width:${(exp.experience && exp.experience.score || 0)/15*100}%"></i></span><span class="val">${fmtPct(exp.experience && exp.experience.score || 0)} / 15</span></div>
-          <div class="ss-row"><span>Education</span><span class="bar"><i style="width:${(exp.education && exp.education.score || 0)/5*100}%"></i></span><span class="val">${fmtPct(exp.education && exp.education.score || 0)} / 5</span></div>
-          <div class="ss-row"><span>Formatting</span><span class="bar"><i style="width:${(exp.formatting && exp.formatting.score || 0)/10*100}%"></i></span><span class="val">${fmtPct(exp.formatting && exp.formatting.score || 0)} / 10</span></div>
-        </div>
-
-        <div style="margin-top: 28px;">
-          <h4 style="font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; margin: 0 0 12px;">Matched · must have</h4>
-          <div class="chips">${(m.mustHave || []).map(x => '<span class="chip match">' + escapeHtml(x) + '</span>').join('') || '<span class="muted">none</span>'}</div>
-          <h4 style="font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; margin: 20px 0 12px;">Missing · must have</h4>
-          <div class="chips">${(ms.mustHave || []).map(x => '<span class="chip miss">' + escapeHtml(x) + '</span>').join('') || '<span class="muted">none</span>'}</div>
-        </div>
-
-        <h4 style="font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; margin: 28px 0 12px;">Recommendations</h4>
-        ${(s.recommendations || []).map((r, i) => '<div class="recommendation"><span class="idx">' + (i+1) + '</span><div>' + escapeHtml(r) + '</div></div>').join('')}
-
-        <div class="simulator">
-          <h4>What-if simulator</h4>
-          <p class="muted" style="margin: 0 0 12px; font-size: 0.9rem;">Hypothetically add a skill and see your projected score. Same formula as the backend.</p>
-          <div class="toolbar">
-            <input class="input" id="hypo" placeholder="e.g. Docker" style="max-width: 240px;" />
-            <button class="btn" id="runHypo">Project score</button>
-          </div>
-          <div id="hypoResult" class="result" style="display: none;"></div>
-        </div>
+        ${skillsBlock(d, s)}
+        ${aiBlock(d)}
+        ${recommendationsBlock(d)}
+        ${explainBlock(s, d)}
+        ${simulatorBlock(s)}
       `;
 
-      const versions = (await api.get('/api/seeker/resumes')).data;
-      document.getElementById('runHypo').addEventListener('click', async () => {
-        const inp = document.getElementById('hypo').value.trim();
-        if (!inp) return;
-        const r = await api.post('/api/seeker/simulate-score', {
-          resumeVersionId: versions[0].versionId,
-          jobId: s.jobId,
-          hypotheticalSkills: [inp]
-        });
-        document.getElementById('hypoResult').style.display = 'block';
-        document.getElementById('hypoResult').innerHTML = `
-          <div style="display: flex; align-items: center; gap: 20px;">
-            <div class="num">${fmtPct(r.data.total)} <span style="color: var(--muted); font-size: 1rem;">/ 100</span></div>
-            <div class="muted" style="font-size: 0.88rem;">Projected if you added <b>${escapeHtml(inp)}</b>. Must-have ${fmtPct(r.data.mustHave)} · Nice ${fmtPct(r.data.niceToHave)}${r.data.semanticAvailable ? ' · Semantic score ' + fmtPct(r.data.semanticScore) + ' (AI-assisted)' : ''}</div>
-          </div>
-        `;
-      });
+      wireSimulator(s);
     }
 
-    // Phase 2: three numbers + AI badge + semantic matches. Reuses existing
-    // .ss-row / .chip / .meta classes only - no layout redesign.
-    function scoreSplitHtml(s) {
-      const rule = s.ruleScore == null ? s.totalScore : s.ruleScore;
-      const semScore = s.semanticScore;
-      const avail = !!s.semanticAvailable;
-      const matches = s.semanticMatches || [];
-      const badge = '<span class="chip" style="border-color: var(--accent); color: var(--accent); font-size: 0.7rem; padding: 1px 6px;">AI-assisted</span>';
-      let matchesHtml = '';
-      if (avail && matches.length) {
-        matchesHtml = `
-          <h4 style="font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; margin: 16px 0 8px;">Semantically supported skills</h4>
-          <div style="display: grid; gap: 6px;">
-            ${matches.map(m => `
-              <div style="font-size: 0.86rem; min-width: 0;">
-                <div style="display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap;">
-                  <span class="chip match">${escapeHtml(m.skill || '')}</span>
-                  <span class="meta" style="font-family: var(--font-mono);">${(Math.round((m.cosine || 0) * 1000) / 10)}% similar</span>
-                </div>
-                <div class="muted" style="margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(m.snippet || '')}">${escapeHtml(m.snippet || '')}</div>
-              </div>`).join('')}
-          </div>`;
+    function staleText(d) {
+      const when = d.computedAt ? new Date(d.computedAt).toLocaleDateString('en-GB',
+        { day: 'numeric', month: 'short', year: 'numeric' }) : 'an earlier date';
+      return `Calculated on ${when} with an older version.`;
+    }
+
+    // --------------------------------------------------------- required skills
+
+    function skillsBlock(d, s) {
+      const mustTotal = d.mustTotal || 0;
+      const mustMatched = d.mustMatched || 0;
+      const niceTotal = d.niceTotal || 0;
+      const niceMatched = d.niceMatched || 0;
+      const matched = (s.matchedSkills || {});
+      const missing = (s.missingSkills || {});
+      if (!mustTotal && !niceTotal) {
+        return '';
       }
       return `
-        <div class="sub-score-list" style="margin: 16px 0 0;">
-          <div class="ss-row">
-            <span>Rule score</span>
-            <span class="bar"><i style="width:${Math.max(0, Math.min(100, rule))}%"></i></span>
-            <span class="val">${fmtPct(rule)} / 100</span>
+        <section class="ms-section">
+          <h3 class="ms-h3">Required skills</h3>
+          ${mustTotal ? `<p class="ms-count">You have <b>${mustMatched}</b> of <b>${mustTotal}</b>.</p>` : '<p class="ms-count">This job lists no required skills.</p>'}
+          <div class="chips ms-chips">
+            ${(matched.mustHave || []).map(x => `<span class="chip match" title="You have this">${escapeHtml(x)}</span>`).join('')}
+            ${(missing.mustHave || []).map(x => `<span class="chip miss" title="Missing">${escapeHtml(x)}</span>`).join('')}
+            ${!(matched.mustHave || []).length && !(missing.mustHave || []).length ? '<span class="muted">None listed.</span>' : ''}
           </div>
-          <div class="ss-row">
-            <span>Semantic ${badge}</span>
-            <span class="bar"><i style="width:${avail ? Math.max(0, Math.min(100, semScore || 0)) : 0}%; background: var(--accent);"></i></span>
-            <span class="val">${avail ? fmtPct(semScore) + ' / 100' : '—'}</span>
-          </div>
-          <div class="ss-row">
-            <span>Final (hybrid)</span>
-            <span class="bar"><i style="width:${Math.max(0, Math.min(100, s.totalScore || 0))}%"></i></span>
-            <span class="val">${fmtPct(s.totalScore)} / 100</span>
-          </div>
-        </div>
-        ${!avail ? '<p class="meta" style="margin: 10px 0 0;">Semantic analysis unavailable — showing rule-based score only.</p>' : ''}
-        ${matchesHtml}
-      `;
+
+          ${niceTotal ? `
+            <h3 class="ms-h3" style="margin-top: 28px;">Bonus skills</h3>
+            <p class="ms-count">You have <b>${niceMatched}</b> of <b>${niceTotal}</b>.</p>
+            <div class="chips ms-chips">
+              ${(matched.niceToHave || []).map(x => `<span class="chip match" title="You have this">${escapeHtml(x)}</span>`).join('')}
+              ${(missing.niceToHave || []).map(x => `<span class="chip nice" title="Missing">${escapeHtml(x)}</span>`).join('')}
+              ${!(matched.niceToHave || []).length && !(missing.niceToHave || []).length ? '<span class="muted">None listed.</span>' : ''}
+            </div>` : ''}
+        </section>`;
     }
 
-    async function loadSkillsGap() {
-      const gap = (await api.get('/api/seeker/skills-gap')).data;
-      const box = document.getElementById('skillsGap');
-      if (gap.totalApplicationsAnalyzed === 0) {
-        box.innerHTML = '<p class="muted">Apply to a few jobs and we will show which skills recruiters look for that you don\'t mention yet.</p>';
-      } else if (gap.topMissing.length === 0) {
-        box.innerHTML = '<p class="muted">You matched every must-have skill in your last ' + gap.totalApplicationsAnalyzed + ' applications. Impressive.</p>';
-      } else {
-        box.innerHTML = gap.topMissing.map(g => `
-          <div class="gap-row">
-            <div class="gap-name">${escapeHtml(g.skill)}</div>
-            <div class="gap-bar"><div style="width:${g.missingPct}%"></div></div>
-            <div class="gap-pct">${g.missingPct}%</div>
+    // ------------------------------------------------------------- AI skills
+
+    function aiBlock(d) {
+      const found = (d.aiSkills || []).filter(a => a && a.skill);
+      if (!found.length) {
+        return ''; // hidden entirely when the AI found nothing - no empty header
+      }
+      return `
+        <section class="ms-section ms-ai">
+          <h3 class="ms-h3">Skills the AI found in your resume</h3>
+          <p class="ms-hint">Not written as exact keywords, but your resume supports them. The quote is what the checker read.</p>
+          <ul class="ms-ai-list">
+            ${found.map(a => `
+              <li>
+                <span class="chip match">${escapeHtml(a.skill)}</span>
+                ${a.quote ? `<q class="ms-quote">${escapeHtml(a.quote)}</q>` : ''}
+              </li>`).join('')}
+          </ul>
+        </section>`;
+    }
+
+    // -------------------------------------------------------- recommendations
+
+    function recommendationsBlock(d) {
+      const required = d.addRequired || [];
+      const bonus = d.addBonus || [];
+      const lines = d.recommendations || [];
+      if (!required.length && !bonus.length && !lines.length) {
+        return '';
+      }
+      // The "add these" lines and the per-item advice are separate on purpose:
+      // chips answer "what", the sentences answer "how".
+      const advice = lines.length
+        ? `<ol class="ms-rec-list">${lines.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ol>`
+        : '';
+      return `
+        <section class="ms-section">
+          <h3 class="ms-h3">What would raise this score</h3>
+          ${required.length ? `<p class="ms-add-line">Add these missing required skills:
+            ${required.map(x => `<span class="chip miss">${escapeHtml(x)}</span>`).join(' ')}</p>` : ''}
+          ${bonus.length ? `<p class="ms-add-line">Bonus skills worth adding:
+            ${bonus.map(x => `<span class="chip nice">${escapeHtml(x)}</span>`).join(' ')}</p>` : ''}
+          ${advice}
+        </section>`;
+    }
+
+    // ------------------------------------------------- how was this calculated
+
+    function explainBlock(s, d) {
+      const rule = s.ruleScore == null ? s.totalScore : s.ruleScore;
+      const avail = !!s.semanticAvailable;
+      const sem = s.semanticScore;
+      let exp = {};
+      try { exp = JSON.parse(s.explanation || '{}'); } catch (_) {}
+      const part = (label, val, outOf) => `
+        <div class="ms-exp-row">
+          <span class="ms-exp-label">${label}</span>
+          <span class="ms-exp-bar"><i style="width:${Math.max(0, Math.min(100, (Number(val) || 0) / (outOf || 100) * 100))}%"></i></span>
+          <span class="ms-exp-val">${fmtScore(val)} / ${outOf}</span>
+        </div>`;
+      return `
+        <details class="ms-explain">
+          <summary>How was this calculated?</summary>
+          <div class="ms-explain-body">
+            <p class="ms-hint">${escapeHtml(d.weightsLine || '70% from keyword matching, 30% from AI meaning-matching')}.
+              Every number below is out of its own maximum.</p>
+            ${part('Keywords', rule, 100)}
+            ${part('AI meaning', avail ? sem : 0, 100)}
+            ${!avail ? `<p class="ms-note">AI check unavailable, score uses keywords only.</p>` : ''}
+
+            <h4 class="ms-h4">Score parts</h4>
+            ${part('Required skills', exp.mustHave && exp.mustHave.score, exp.mustHave ? Math.round(exp.mustHave.outOf) : 50)}
+            ${part('Bonus skills', exp.niceToHave && exp.niceToHave.score, exp.niceToHave ? Math.round(exp.niceToHave.outOf) : 20)}
+            ${part('Experience', exp.experience && exp.experience.score, exp.experience ? Math.round(exp.experience.outOf) : 15)}
+            ${part('Education', exp.education && exp.education.score, exp.education ? Math.round(exp.education.outOf) : 5)}
+            ${part('Formatting', exp.formatting && exp.formatting.score, exp.formatting ? Math.round(exp.formatting.outOf) : 10)}
           </div>
-        `).join('');
+        </details>`;
+    }
+
+    // ------------------------------------------------------------ try a skill
+
+    function simulatorBlock(s) {
+      return `
+        <section class="simulator ms-sim">
+          <h3 class="ms-h3" style="margin-bottom: 4px;">Try adding a skill</h3>
+          <p class="ms-hint">See what your score would be if you also had a skill. Nothing is saved.</p>
+          <div class="ms-sim-form">
+            <label class="ms-sr" for="hypo">Skill to try</label>
+            <input class="input" id="hypo" placeholder="e.g. Docker" autocomplete="off" />
+            <button class="btn primary" id="runHypo" type="button">See new score</button>
+          </div>
+          <div id="hypoResult" class="ms-sim-result" hidden></div>
+        </section>`;
+    }
+
+    async function wireSimulator(s) {
+      const btn = document.getElementById('runHypo');
+      const input = document.getElementById('hypo');
+      if (!btn || !input) return;
+      const run = async () => {
+        const skill = input.value.trim();
+        if (!skill) { input.focus(); return; }
+        btn.disabled = true;
+        try {
+          if (resumeVersionId == null) {
+            const versions = (await api.get('/api/seeker/resumes')).data || [];
+            if (!versions.length) {
+              toast('Upload a resume first.', 'err');
+              return;
+            }
+            resumeVersionId = versions[0].versionId;
+          }
+          const r = (await api.post('/api/seeker/simulate-score', {
+            resumeVersionId,
+            jobId: s.jobId,
+            hypotheticalSkills: [skill]
+          })).data;
+          renderSimResult(r, skill);
+        } catch (err) {
+          const box = document.getElementById('hypoResult');
+          box.hidden = false;
+          box.innerHTML = `<p class="ms-note">Could not project that. ${escapeHtml(err.message || '')}</p>`;
+        } finally {
+          btn.disabled = false;
+        }
+      };
+      btn.addEventListener('click', run);
+      input.addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
+    }
+
+    function renderSimResult(r, skill) {
+      const now = Math.round(Number(r.baselineTotal != null ? r.baselineTotal : r.total) || 0);
+      const then = Math.round(Number(r.total) || 0);
+      const delta = then - now;
+      const dir = delta > 0 ? 'up' : delta < 0 ? 'down' : 'same';
+      const sign = delta > 0 ? '+' : delta < 0 ? '−' : '±';
+      const box = document.getElementById('hypoResult');
+      box.hidden = false;
+      box.innerHTML = `
+        <div class="ms-sim-card ms-sim-${dir}">
+          <div class="ms-sim-nums">
+            <span class="ms-sim-now">Now <b>${now}</b></span>
+            <span class="ms-sim-arrow" aria-hidden="true">→</span>
+            <span class="ms-sim-then">With ${escapeHtml(skill)} <b>${then}</b></span>
+            <span class="ms-sim-delta">(${sign}${Math.abs(delta)})</span>
+          </div>
+          ${!r.semanticAvailable ? '<p class="ms-note">AI check unavailable, score uses keywords only.</p>' : ''}
+        </div>`;
+    }
+
+    // ------------------------------------------------------------- skills gap
+
+    async function loadSkillsGap() {
+      const section = document.getElementById('skillsGapSection');
+      const box = document.getElementById('skillsGap');
+      try {
+        const gap = (await api.get('/api/seeker/skills-gap')).data;
+        if (!gap || gap.totalApplicationsAnalyzed === 0) {
+          section.hidden = true;
+          return;
+        }
+        section.hidden = false;
+        if (!gap.topMissing || !gap.topMissing.length) {
+          box.innerHTML = `<p class="muted">You matched every required skill in your last
+            ${gap.totalApplicationsAnalyzed} application${gap.totalApplicationsAnalyzed === 1 ? '' : 's'}. Impressive.</p>`;
+          return;
+        }
+        box.innerHTML = gap.topMissing.slice(0, 5).map(g => `
+          <div class="ms-gap-row">
+            <span class="ms-gap-name">${escapeHtml(g.skill)}</span>
+            <span class="ms-gap-count">${escapeHtml(g.label || (g.missingCount + ' of ' + g.appsAnalyzed))}</span>
+          </div>`).join('');
+      } catch (_) {
+        section.hidden = true;
       }
     }
+
+    // ---------------------------------------------------------------- refresh
+
+    document.getElementById('refreshBtn').addEventListener('click', async () => {
+      const btn = document.getElementById('refreshBtn');
+      const prog = document.getElementById('refreshProgress');
+      btn.disabled = true;
+      prog.textContent = 'Refreshing…';
+      try {
+        // One application per request, in order. The server computes scores one
+        // at a time (no parallel AI calls), and the page can report real progress
+        // instead of showing a spinner and then jumping to the answer.
+        const ids = allScores.map(s => s.applicationId);
+        const total = ids.length;
+        let ok = 0;
+        const failed = [];
+        for (let i = 0; i < ids.length; i++) {
+          prog.textContent = `Refreshing ${i + 1} of ${total}…`;
+          try {
+            const r = (await api.post(
+              `/api/seeker/company-scores/refresh?applicationId=${ids[i]}`, {})).data;
+            ok += (r && r.refreshed) || 0;
+            if (r && r.failed && r.failed.length) failed.push(...r.failed);
+          } catch (_) {
+            // Keep going: one bad job must not abandon the rest.
+            failed.push(`application ${ids[i]}`);
+          }
+        }
+        prog.textContent = '';
+        if (failed.length) {
+          toast(`Refreshed ${ok} of ${total}; ${failed.length} kept their previous score.`, 'err');
+        } else {
+          toast(`Refreshed ${ok} of ${total} scores.`, 'ok');
+        }
+        await load({ keepSelection: true });
+      } catch (err) {
+        prog.textContent = '';
+        toast('Could not refresh your scores. ' + (err.message || ''), 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
     load();
   </script>
 </body>

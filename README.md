@@ -29,7 +29,7 @@ A zero-cost, full-stack recruitment platform that helps job seekers improve resu
 - Browse and filter open jobs, apply with one click
 - See a **company-specific score** for every applied job (matched / missing skills + ranked recommendations)
 - **What-if simulator** — add a hypothetical skill and see your projected score instantly
-- **Skills gap insight** — see which must-have skills you consistently miss across applications
+- **Skills gap insight** — "Skills worth adding": the five skills your applied-for jobs ask for most, counted in jobs ("Asked for by 3 of your 7 jobs")
 - Track application status with a full audit trail
 - **Download PDF ATS report**
 - **Version comparison** — see what changed between two resume versions and the score delta
@@ -310,7 +310,8 @@ All endpoints live under `/api` and return a uniform JSON envelope: `{ success, 
 | GET    | `/api/seeker/jobs?location=&skill=&title=`        | SEEKER    | Browse open jobs with filters                 |
 | POST   | `/api/seeker/jobs/{id}/apply`                     | SEEKER    | Apply, triggers company score                 |
 | GET    | `/api/seeker/applications`                        | SEEKER    | My applications with status + score           |
-| GET    | `/api/seeker/company-scores`                      | SEEKER    | All company scores, ranked                    |
+| GET    | `/api/seeker/company-scores`                      | SEEKER    | All company scores, ranked, with a `display` block |
+| POST   | `/api/seeker/company-scores/refresh[?applicationId=]` | SEEKER | Recompute my own scores, one at a time    |
 | POST   | `/api/seeker/simulate-score`                      | SEEKER    | What-if with hypothetical skills              |
 | GET    | `/api/seeker/skills-gap`                          | SEEKER    | Top missing must-have skills                  |
 | GET    | `/api/seeker/reports/{versionId}/pdf`             | SEEKER    | Download ATS PDF report                       |
@@ -422,13 +423,15 @@ resumatch/
 
 ## Tests
 
-`mvn test` runs the JUnit suite (10 tests, ~1s).
+`mvn test` runs the JUnit suite (215 tests, ~15s).
 
 Notable coverage:
 - Alias matching against the canonical skill dictionary
 - Substring regression test — `JavaScript` must not be matched as `Java` (regression for a real bug)
 - Normaliser edge cases (C++, C#, multi-word skills, hyphens, slashes)
 - Company score service: must-have vs nice-to-have weighting, experience cap, formatting cap
+- My Scores display layer: label thresholds, plain summary wording, AI-found skills only with a verbatim quote, recommendations capped and de-duplicated, staleness by scoring version
+- Score refresh: own applications only, single-application mode, one failing job keeps its previous score, recruiter/other-seeker rejection
 
 ---
 

@@ -20,6 +20,7 @@ import com.resumatch.semantic.SemanticResult;
 import com.resumatch.semantic.SkillQuery;
 import com.resumatch.ai.AiService;
 import com.resumatch.skills.AliasIndexService;
+import com.resumatch.user.CompanyRepository;
 import com.resumatch.user.NotificationRepository;
 import com.resumatch.user.UserEntity;
 import com.resumatch.user.UserRepository;
@@ -48,6 +49,7 @@ public class ApplicationService {
     private final HybridScoreService hybridScoreService;
     private final SemanticProperties semanticProperties;
     private final AiService aiService;
+    private final CompanyRepository companyRepo;
     private final ObjectMapper json = new ObjectMapper();
 
     public ApplicationService(ApplicationRepository appRepo,
@@ -66,7 +68,8 @@ public class ApplicationService {
                               SemanticMatchService semanticMatchService,
                               HybridScoreService hybridScoreService,
                               SemanticProperties semanticProperties,
-                              AiService aiService) {
+                              AiService aiService,
+                              CompanyRepository companyRepo) {
         this.appRepo = appRepo;
         this.historyRepo = historyRepo;
         this.jobRepo = jobRepo;
@@ -84,6 +87,7 @@ public class ApplicationService {
         this.hybridScoreService = hybridScoreService;
         this.semanticProperties = semanticProperties;
         this.aiService = aiService;
+        this.companyRepo = companyRepo;
     }
 
     @Transactional
@@ -154,6 +158,7 @@ public class ApplicationService {
         HybridScoreService.HybridScore hybrid = hybridScoreService.blend(ruleScore, semantic);
 
         out.ruleScore = hybrid.ruleScore;
+        out.baseScore = hybrid.ruleScore;
         out.semanticScore = hybrid.semanticScore;
         out.semanticAvailable = hybrid.semanticAvailable;
         out.total = hybrid.finalScore;
@@ -295,6 +300,17 @@ public class ApplicationService {
         }
     }
 
+    /**
+     * Recomputes and stores ONE application's score.
+     *
+     * <p>Idempotent by application: if a row already exists it is updated in
+     * place rather than appended. The table has a unique key on application_id
+     * (the What-if incident in Phase 2c), so a second insert would fail anyway -
+     * updating is what lets the "Refresh my scores" button run safely twice.</p>
+     *
+     * <p>{@code aiNote} records why the semantic half is missing, when it is.
+     * It is display-only text and never influences the number.</p>
+     */
     @Transactional
     public CompanyScoreService.ScoreOutput computeAndStoreCompanyScore(ApplicationEntity app,
                                                                        ResumeExtractionEntity ex,
@@ -302,13 +318,17 @@ public class ApplicationService {
         CompanyScoreService.ScoreOutput out = computeCompanyScore(app, ex, hypotheticalSkills);
         GeneralScoreEntity gs = generalScoreRepo.findFirstByResumeVersionIdOrderByScoredAtDesc(app.resumeVersionId).orElse(null);
 
-        CompanyScoreEntity cs = new CompanyScoreEntity();
+        CompanyScoreEntity cs = companyScoreRepo.findFirstByApplicationIdOrderByComputedAtDesc(app.id)
+                .orElseGet(CompanyScoreEntity::new);
         cs.applicationId = app.id;
         cs.generalScoreId = gs == null ? null : gs.id;
         cs.totalScore = out.total;
         cs.ruleScore = out.ruleScore;
         cs.semanticScore = out.semanticScore;
         cs.semanticAvailable = out.semanticAvailable;
+        cs.baseScore = out.baseScore;
+        cs.scoringVersion = CompanyScoreService.SCORING_VERSION;
+        cs.computedAt = Instant.now();
         cs.mustHaveScore = out.mustHave;
         cs.niceToHaveScore = out.niceToHave;
         cs.experienceScore = out.experience;
@@ -316,10 +336,55 @@ public class ApplicationService {
         cs.formattingScore = out.formatting;
         cs.matchedSkillsJson = out.matchedSkillsJson;
         cs.missingSkillsJson = out.missingSkillsJson;
-        cs.recommendationsJson = out.recommendationsJson;
+        cs.legacyRecommendationsJson = out.recommendationsJson;
         cs.explanationJson = out.explanationJson;
+        applyDisplayFields(cs, out, app);
         companyScoreRepo.save(cs);
         return out;
+    }
+
+    /**
+     * Fills the Phase 2e display columns from the freshly computed output. No
+     * number here is recomputed: the lists are derived from what the engine
+     * already matched, and the AI note only restates why it was unavailable.
+     */
+    private void applyDisplayFields(CompanyScoreEntity cs, CompanyScoreService.ScoreOutput out,
+                                    ApplicationEntity app) {
+        try {
+            List<JobSkillEntity> jobSkills = jobSkillRepo.findByJobId(app.jobId);
+            String companyName = null;
+            JobPostingEntity job = jobRepo.findById(app.jobId).orElse(null);
+            if (job != null && job.companyId != null) {
+                companyName = companyRepo.findById(job.companyId)
+                        .map(c -> c.companyName).orElse(null);
+            }
+            ScoreDisplay.JobFacts facts = ScoreDisplay.factsOf(jobSkills, cs, companyName);
+            List<ScoreDisplay.AiSkill> aiSkills = ScoreDisplay.aiSkillsOf(cs);
+            cs.aiSkillsJson = writeJson(aiSkills);
+            cs.recommendationsJson = writeJson(ScoreDisplay.recommendations(facts, aiSkills, null));
+            cs.aiNote = aiNote(out);
+        } catch (RuntimeException e) {
+            // Display data must never cost a score. Fall back to the engine's own
+            // lists, which is exactly what the page used before Phase 2e.
+            cs.recommendationsJson = out.recommendationsJson;
+            cs.aiNote = null;
+        }
+    }
+
+    /** Plain-language reason the AI half is missing, or null when it ran. */
+    private static String aiNote(CompanyScoreService.ScoreOutput out) {
+        if (out.semanticAvailable) {
+            return null;
+        }
+        if (out.semantic instanceof SemanticResult sr && sr.unavailableReason != null) {
+            return switch (sr.unavailableReason) {
+                case "disabled" -> null; // switched off on purpose: not a note-worthy fault
+                case "no-provider" -> "AI check unavailable, score uses keywords only.";
+                case "embed-failed" -> "AI check unavailable, score uses keywords only.";
+                default -> "AI check unavailable, score uses keywords only.";
+            };
+        }
+        return "AI check unavailable, score uses keywords only.";
     }
 
     @Transactional

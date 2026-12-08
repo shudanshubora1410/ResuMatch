@@ -56,11 +56,14 @@ p { color: var(--text-soft); line-height: 1.7; }
 /* ---- top nav ---- */
 .nav {
   position: sticky; top: 0; z-index: 50;
-  background: rgba(250,250,247,0.85);
+  /* Backdrop must be OPAQUE, not translucent: with a transparent-ish nav the
+     coloured page background showed through, and a taller nav (wrapped links on
+     a phone) overlapped the content underneath. */
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
 .nav-inner { max-width: 1200px; margin: 0 auto; padding: 18px 28px;
-  display: flex; align-items: center; gap: 24px; }
+  display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; color: var(--text); font-family: var(--font-serif); font-size: 1.1rem; letter-spacing: -0.01em; }
 .brand-mark {
   width: 28px; height: 28px; border-radius: 6px;
@@ -68,6 +71,25 @@ p { color: var(--text-soft); line-height: 1.7; }
   display: grid; place-items: center; font-weight: 700; font-family: var(--font-sans); font-size: 0.85rem;
 }
 .nav-links { display: flex; gap: 24px; margin-left: auto; flex-wrap: wrap; align-items: center; }
+/* Phone: the nav must not eat the top of the page. Links stay one row and
+   scroll horizontally if they do not fit; the brand stays put. */
+@media (max-width: 700px) {
+  .nav-inner { padding: 12px 18px; gap: 12px; flex-wrap: nowrap; }
+  .brand { flex: none; }
+  .nav-links {
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 16px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    justify-content: flex-start;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .nav-links::-webkit-scrollbar { display: none; }
+  .nav-links a { white-space: nowrap; }
+  .nav-links .btn.small { white-space: nowrap; }
+}
 .nav-links a { color: var(--muted); border-bottom: none; font-size: 0.92rem; }
 .nav-links a:hover { color: var(--text); border-bottom: none; }
 .nav-links a.active { color: var(--text); }
@@ -727,6 +749,16 @@ select.select { background-image: url("data:image/svg+xml;utf8,<svg xmlns='http:
 .drawer-inner { padding: 28px 32px; }
 .drawer .toolbar { margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
 .drawer-score { display: flex; gap: 28px; align-items: center; padding: 8px 0 20px; border-bottom: 1px solid var(--line); margin-bottom: 20px; }
+/* The ring's inner label must stay inside the ring. Without the wrapper rule the
+   "Strong match" label overflowed the circle and collided with the score bars. */
+.drawer-score .score-ring { flex: none; }
+.drawer-score .score-ring > div { max-width: 82px; }
+.drawer-score .score-ring .num { font-family: var(--font-serif); font-size: 2rem; line-height: 1; }
+.drawer-score .score-ring .lbl {
+  font-family: var(--font-mono); font-size: 0.58rem; color: var(--muted);
+  text-transform: uppercase; letter-spacing: 0.04em; line-height: 1.2;
+  margin-top: 2px;
+}
 .drawer-score .ss-row { grid-template-columns: 100px 1fr 110px; padding: 6px 0; border: none; }
 .drawer-score .ss-row .val { white-space: nowrap; }
 
@@ -931,3 +963,248 @@ select.select { background-image: url("data:image/svg+xml;utf8,<svg xmlns='http:
 
 /* ---- Animated score ring (used on dashboard) ---- */
 .score-ring.animated { transition: background 0.8s cubic-bezier(0.4, 0, 0.2, 1); }
+
+/* ==========================================================================
+   My Scores (Phase 2e) — presentation only.
+   Every value here is layout, colour or spacing; no rule touches a number.
+   ========================================================================== */
+
+.eyebrow {
+  margin: 0 0 4px;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.ms-toolbar { align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.ms-sub { margin: 8px 0 0; max-width: 56ch; }
+.ms-actions { display: flex; align-items: center; gap: 12px; margin-left: auto; flex-wrap: wrap; }
+.ms-progress { font-family: var(--font-mono); font-size: 0.8rem; color: var(--muted); }
+
+/* --- loading / error / empty --- */
+.ms-loading .ms-skeleton {
+  height: 64px;
+  border-radius: var(--radius);
+  background: linear-gradient(90deg, var(--bg-2) 25%, var(--surface) 50%, var(--bg-2) 75%);
+  background-size: 400% 100%;
+  animation: ms-shimmer 1.4s ease infinite;
+  margin-bottom: 10px;
+}
+@keyframes ms-shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+.ms-error, .ms-empty {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--danger);
+  background: var(--surface);
+  border-radius: var(--radius);
+  padding: 20px 24px;
+  margin: 24px 0;
+}
+.ms-empty { border-left-color: var(--primary); }
+
+/* --- left list rows --- */
+.ms-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 8px;
+  background: none;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+}
+.ms-row:last-child { border-bottom: none; }
+.ms-row:hover { background: var(--bg-2); }
+.ms-row.active { background: var(--primary-soft); border-left: 3px solid var(--primary); padding-left: 8px; }
+.ms-row-main { display: grid; gap: 3px; min-width: 0; }
+.ms-row .title {
+  font-family: var(--font-serif);
+  font-size: 1rem;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ms-row-company {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ms-row-score {
+  font-family: var(--font-serif);
+  font-size: 1.35rem;
+  line-height: 1;
+  flex: none;
+}
+.ms-label {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+  width: fit-content;
+}
+.ms-label-strong { border-color: var(--primary); color: var(--primary); }
+.ms-label-good { border-color: var(--success); color: var(--success); }
+.ms-label-fair { border-color: var(--warn); color: var(--warn); }
+.ms-label-weak { border-color: var(--danger); color: var(--danger); }
+.ms-row-score.strong { color: var(--primary); }
+.ms-row-score.good { color: var(--success); }
+.ms-row-score.fair { color: var(--warn); }
+.ms-row-score.weak { color: var(--danger); }
+
+/* --- detail header: big number must never wrap --- */
+.ms-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--line);
+}
+.ms-detail-title { min-width: 0; }
+.ms-detail-title .meta {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+}
+.ms-headline { margin: 0 0 8px; font-size: 1.9rem; }
+.ms-summary { margin: 0; font-size: 1rem; color: var(--text-soft); max-width: 52ch; }
+.ms-stale {
+  margin: 10px 0 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+  background: var(--bg-2);
+  border-radius: var(--radius-sm);
+  padding: 4px 10px;
+  display: inline-block;
+}
+.ms-big-score {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
+}
+.ms-score-num { font-family: var(--font-serif); font-size: 3.4rem; line-height: 1; }
+.ms-score-of { font-family: var(--font-mono); font-size: 0.95rem; color: var(--muted); }
+.ms-big-strong .ms-score-num { color: var(--primary); }
+.ms-big-good .ms-score-num { color: var(--success); }
+.ms-big-fair .ms-score-num { color: var(--warn); }
+.ms-big-weak .ms-score-num { color: var(--danger); }
+
+/* --- sections --- */
+.ms-section { padding: 24px 0; border-bottom: 1px solid var(--line); }
+.ms-h3 { margin: 0 0 8px; font-size: 1.05rem; }
+.ms-h4 { margin: 20px 0 8px; font-family: var(--font-mono); font-size: 0.76rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+.ms-count { margin: 0 0 12px; }
+.ms-hint { margin: 0 0 12px; font-size: 0.88rem; color: var(--muted); max-width: 60ch; }
+.ms-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* --- AI-found skills --- */
+.ms-ai-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.ms-ai-list li { display: grid; gap: 6px; justify-items: start; min-width: 0; }
+.ms-quote {
+  display: block;
+  margin: 0;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--text-soft);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+/* --- recommendations --- */
+.ms-add-line { margin: 0 0 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ms-rec-list { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 8px; }
+.ms-rec-list li { color: var(--text-soft); overflow-wrap: anywhere; }
+
+/* --- "How was this calculated?" --- */
+.ms-explain { margin: 24px 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.ms-explain > summary {
+  cursor: pointer;
+  padding: 12px 18px;
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  list-style: none;
+}
+.ms-explain > summary::-webkit-details-marker { display: none; }
+.ms-explain > summary::before { content: '+ '; }
+.ms-explain[open] > summary::before { content: '− '; }
+.ms-explain-body { padding: 0 18px 18px; }
+.ms-exp-row { display: grid; grid-template-columns: 110px 1fr 92px; gap: 12px; align-items: center; padding: 6px 0; }
+.ms-exp-label { font-family: var(--font-mono); font-size: 0.76rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.ms-exp-bar { height: 4px; background: var(--bg-2); }
+.ms-exp-bar i { display: block; height: 100%; background: var(--primary); }
+.ms-exp-val { text-align: right; font-family: var(--font-mono); font-size: 0.82rem; white-space: nowrap; }
+.ms-note { margin: 8px 0 0; font-size: 0.82rem; color: var(--warn); }
+
+/* --- Try adding a skill --- */
+.ms-sim { margin-top: 24px; }
+.ms-sim-form { display: flex; gap: 10px; flex-wrap: wrap; }
+.ms-sim-form .input { max-width: 260px; flex: 1 1 180px; }
+.ms-sim-result { margin-top: 16px; }
+.ms-sim-card { padding: 16px 20px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--surface); }
+.ms-sim-nums { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.ms-sim-now span, .ms-sim-then span { color: var(--muted); }
+.ms-sim-nums b { font-family: var(--font-serif); font-size: 1.7rem; line-height: 1; }
+.ms-sim-arrow { color: var(--muted); }
+.ms-sim-delta { font-family: var(--font-mono); font-size: 0.95rem; }
+.ms-sim-up { border-left: 3px solid var(--success); }
+.ms-sim-up .ms-sim-delta, .ms-sim-up .ms-sim-then b { color: var(--success); }
+.ms-sim-down { border-left: 3px solid var(--danger); }
+.ms-sim-down .ms-sim-delta, .ms-sim-down .ms-sim-then b { color: var(--danger); }
+.ms-sim-same { border-left: 3px solid var(--line-strong); }
+.ms-sim-same .ms-sim-delta { color: var(--muted); }
+.ms-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+/* --- skills worth adding --- */
+.ms-gap { margin-top: 56px; }
+.ms-gap-row { display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.ms-gap-row:last-child { border-bottom: none; }
+.ms-gap-name { font-weight: 500; overflow-wrap: anywhere; }
+.ms-gap-count { font-family: var(--font-mono); font-size: 0.82rem; color: var(--muted); white-space: nowrap; }
+
+/* --- 375px phone --- */
+@media (max-width: 700px) {
+  .container { padding: 24px 18px; }
+  .ms-toolbar { flex-direction: column; }
+  .ms-actions { margin-left: 0; }
+  .ms-detail-head { flex-direction: column; gap: 12px; }
+  .ms-big-score { order: -1; }
+  .ms-score-num { font-size: 2.8rem; }
+  .ms-headline { font-size: 1.6rem; }
+  .ms-exp-row { grid-template-columns: 84px 1fr 76px; gap: 8px; }
+  .ms-row .title { white-space: normal; }
+  .ms-sim-form .input { max-width: none; }
+  .ms-sim-form .btn { width: 100%; justify-content: center; }
+}
+
+.ms-row-stale {
+  display: block; margin-top: 6px;
+  font-family: var(--font-mono); font-size: 0.66rem; letter-spacing: 0.04em;
+  text-transform: uppercase; color: var(--muted);
+}

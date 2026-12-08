@@ -83,4 +83,38 @@ public class CompanyScoreEntity {
 
     @Column(name = "computed_at", nullable = false)
     public Instant computedAt = Instant.now();
+
+    // ---- Phase 2e: staleness ------------------------------------------------
+    // Purely additive. Older rows keep NULL and are treated as "older version",
+    // which is exactly what they are: scoring_version did not exist when they
+    // were written. Nothing about how a score is computed depends on these.
+
+    /** The scoring formula version that produced this row. Null = pre-2e. */
+    @Column(name = "scoring_version")
+    public Integer scoringVersion;
+
+    /**
+     * The rule-score contribution, stored separately so a later version can
+     * re-blend without re-running the rule engine. Null on old rows.
+     */
+    @Column(name = "base_score")
+    public Double baseScore;
+
+    /**
+     * The pre-2e rule engine's own recommendation list, kept verbatim.
+     *
+     * <p>{@link #recommendationsJson} is now the plain-language list the seeker
+     * page shows; this column preserves what the engine produced so nothing is
+     * lost and older code paths still find it.</p>
+     */
+    @Lob @Column(name = "legacy_recommendations_json", columnDefinition = "LONGTEXT")
+    public String legacyRecommendationsJson;
+
+    /** The AI-found skills with their evidence quotes, as shown on the page. */
+    @Lob @Column(name = "ai_skills_json", columnDefinition = "LONGTEXT")
+    public String aiSkillsJson;
+
+    /** Why the AI part of this row is missing, when it is. Null when it ran. */
+    @Column(name = "ai_note", length = 300)
+    public String aiNote;
 }
