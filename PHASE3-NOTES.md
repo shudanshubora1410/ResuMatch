@@ -3,7 +3,7 @@
 **Feature:** "Check a job" — paste any job description and get the same score you would get after applying, without applying.
 
 **Branch:** `feature/v2-upgrade`, on top of the Phase 2e commit `6d2142c`, plus 3b on top of the Phase 3 commit `93a2346`.
-**Tests:** 313 total. Phase 3 added 62, Phase 3b added 28, Phase 3c added 6. `mvn clean package` is green.
+**Tests:** 313 total. Phase 3 added 62, Phase 3b added 28, Phase 3c added 6. Phase 3d is display-only and added no backend tests. `mvn clean package` is green.
 **Scoring:** untouched. Not one formula, weight, threshold or clamp was changed. If you are checking that claim, the diff for this phase does not include `CompanyScoreService`, `AtsWeights`, `HybridScoreService` or `GeneralScoreService` — except for the transient entry point added to `ApplicationService`, which calls the existing code and does not modify it.
 
 ---
@@ -169,6 +169,27 @@ That is not the same as looking at it in Chrome — jsdom does not do layout or 
 ### One bug the tests caught
 
 A title the seeker typed was being overwritten by the one the parser found in the advert. The typed field is more specific, so it now wins. Without the new test this would have shipped silently: both titles are plausible and only one matches what the person actually entered.
+
+## Phase 3d — three small display fixes
+
+No logic changed: no scoring, parsing, weight or threshold. The backend diff for this phase is empty.
+
+**No nested scrollbar.** The result column carried `position: sticky` plus `max-height: calc(100vh - 104px)` and `overflow-y: auto`. That combination puts a second scrollbar inside the page, and on a trackpad it is very easy to scroll past the inner one entirely — the skills, the recommendations and the editor sit below the fold of a box nobody realises is scrollable. All three properties are gone; the column is now `max-height: none; overflow: visible` and the page scrolls as one.
+
+Sticky is still wanted, because the score should stay visible while the description is being read, but sticky has a trap of its own: an element taller than the viewport pins its top and can never bring its own bottom into view. So a small `updateColumnFit()` measures the column against `innerHeight - 104` and adds `.jc-col-tall` when it does not fit; that class sets `position: static`. Sticky when there is room, a normal block when there is not, and no scrolling inside the panel either way. It re-measures on resize (debounced) and after each check.
+
+**Real secondary buttons.** "Try an example" and "Clear" carried `.btn.ghost`, which is `background: transparent; border-color: transparent` — no outline at all, so they read as links rather than buttons. They now use `.btn.secondary`: the same border, radius, font size and 40px box as the primary action, left-aligned under the character counter. While adding the focus ring it became obvious that the whole site had no `:focus-visible` styling anywhere, so a keyboard user could not see what was focused; a site-wide outline rule was added for buttons, links, inputs, textareas, selects and `summary`.
+
+**Scroll the result into view on narrow screens.** Above 1000 px the result sits beside the form and needs no scrolling. Below it, the result renders underneath the form and can be entirely off-screen, so after a successful check the page scrolls the result into view — `smooth`, or `auto` when `prefers-reduced-motion: reduce` is set, and only in the single-column layout. The call is guarded with `typeof scrollIntoView === 'function'` so an environment without it degrades to no scroll rather than a broken render.
+
+### How this was verified
+
+No browser binary is available here, and installing one (~280 MB) would break the 128 MB workspace cap, so the page was driven through **jsdom** against the **running application** — both shared scripts injected in browser order, the real inline script, real session cookie, real API.
+
+- **30 assertions** on the three fixes plus a full end-to-end check: no `max-height`/`overflow-y` anywhere on the result column or its children, the sticky rule scoped to `min-width: 1000px`, the `.jc-col-tall` escape hatch, both buttons carrying `.secondary` and not `.ghost`, the secondary rule's border/radius/height, left alignment, and the focus-visible rules.
+- **10 more** driving the behaviour with a stubbed `scrollIntoView` and a forced viewport: a short column stays sticky, a tall one gets `.jc-col-tall`, a 375 px check scrolls the result exactly once with `behavior: smooth`, and a 1400 px check does not scroll at all.
+
+**Honest limitation:** jsdom does no layout and no paint. These assertions prove the rules and the state transitions, not that the page looks right. The nested scrollbar in particular is a *visual* defect that only a real browser can confirm is gone — the styles that caused it are provably absent, but nobody has looked at it in Chrome.
 
 ## What was verified in a real browser / against the running app
 

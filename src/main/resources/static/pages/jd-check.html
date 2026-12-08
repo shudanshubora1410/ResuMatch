@@ -74,8 +74,8 @@
           </div>
 
           <div class="jc-sub-actions">
-            <button class="btn ghost" id="exampleBtn" type="button">Try an example</button>
-            <button class="btn ghost" id="clearBtn" type="button">Clear</button>
+            <button class="btn secondary" id="exampleBtn" type="button">Try an example</button>
+            <button class="btn secondary" id="clearBtn" type="button">Clear</button>
           </div>
 
           <div class="jc-error" id="jdError" role="alert" hidden></div>
@@ -487,7 +487,10 @@
       $('jcHistory').dataset.hasResult = '1';
 
       // Focus the result heading so a screen reader announces the new score.
+      // preventScroll keeps the focus from jumping before our own scroll does.
       $('jcHeroHeading').focus({ preventScroll: true });
+      updateColumnFit();
+      revealResult();
     }
 
     function oneSentence(labelText, company, total) {
@@ -554,6 +557,51 @@
       const el = $('jcEditor');
       if (open) el.setAttribute('open', '');
       else el.removeAttribute('open');
+    }
+
+    // ------------------------------------------------------- layout behaviour
+
+    const NARROW_MAX = 999;   // matches the CSS breakpoint
+
+    function isNarrow() {
+      return window.innerWidth <= NARROW_MAX;
+    }
+
+    /**
+     * Sticky only when the column is shorter than the viewport.
+     *
+     * A sticky element taller than the viewport pins its top and its bottom can
+     * never be reached, which is what forced the old max-height/overflow
+     * workaround - and that workaround is the nested scrollbar this phase
+     * removed. Measuring instead of guessing keeps both behaviours correct.
+     */
+    function updateColumnFit() {
+      const col = document.querySelector('.jc-col-result');
+      if (!col) return;
+      if (isNarrow()) {
+        col.classList.remove('jc-col-tall');
+        return;
+      }
+      // 84px nav offset + 20px breathing room at the bottom.
+      const available = window.innerHeight - 84 - 20;
+      col.classList.toggle('jc-col-tall', col.scrollHeight > available);
+    }
+
+    /**
+     * Bring the result into view after a check, but only in the single-column
+     * layout, where the result sits below the form and can be off-screen.
+     */
+    function revealResult() {
+      if (!isNarrow()) return;
+      const target = $('jcResult');
+      if (!target || target.hidden) return;
+      const reduced = window.matchMedia
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      // jsdom and some embedded browsers have no scrollIntoView; never let a
+      // scroll convenience break the render.
+      if (typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+      }
     }
 
     // ---------------------------------------------------------------- history
@@ -657,6 +705,7 @@
       $('jcDup').hidden = true;
       clearError();
       updateCounter();
+      updateColumnFit();
       $('jdText').focus();
     });
 
@@ -686,8 +735,15 @@
       if (e.key === 'Enter') { e.preventDefault(); addSkill(); }
     });
 
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(updateColumnFit, 150);
+    });
+
     loadLimits();
     loadHistory();
+    updateColumnFit();
   </script>
 </body>
 </html>
