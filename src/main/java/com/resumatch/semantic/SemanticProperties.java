@@ -35,20 +35,25 @@ public class SemanticProperties {
 
     /**
      * PROVISIONAL. Document cosine mapped to 0 points. Measured with top-K
-     * pooling: unrelated pairs land around 0.75, so 0.76 is where the safe band
-     * starts.
+     * pooling on a real Gemini run: unrelated resume x job pairs peaked at 0.7677
+     * over 32 pairs, so 0.77 is where the safe band starts.
      */
-    private double floor = 0.76;
+    private double floor = 0.77;
 
-    /** PROVISIONAL. Document cosine mapped to 100 points (related pairs measured 0.79-0.88). */
-    private double ceil = 0.87;
+    /**
+     * PROVISIONAL. Document cosine mapped to 100 points. Genuine matches measured
+     * 0.80-0.85 on the same run, so 0.85 is the top of the real range - above it
+     * the map would be extrapolating.
+     */
+    private double ceil = 0.85;
 
     /**
      * PROVISIONAL. Stage-1 gate: the best chunk cosine a skill needs before the
-     * chat model is asked to verify it. Real unrelated skills reached 0.762, so
-     * this sits above them - it nominates candidates, it does not decide.
+     * chat model is asked to verify it. Labelled-true paraphrases bottomed out at
+     * 0.7562 and labelled-false phrases topped out at 0.7433, so 0.75 sits in
+     * the gap between them. It only nominates - the verifier decides.
      */
-    private double candidateThreshold = 0.76;
+    private double candidateThreshold = 0.75;
 
     /** Most candidates one application may send to the verification prompt. */
     private int maxCandidates = 8;
@@ -71,6 +76,16 @@ public class SemanticProperties {
     /** Timeout for the Stage-2 verification chat call, seconds. */
     private int verifyTimeoutSeconds = 20;
 
+    /**
+     * Minimum gap between chat calls in the calibration sweep, ms. A real run
+     * fired ~8 chat calls in 2 seconds, drew 503s and then a 429, and rescued 0
+     * of 10 skills - the free tier is rate-limited per minute, not per burst.
+     * Only the calibration sweep paces itself: production makes a single
+     * verification call per application, and a burst from concurrent users is
+     * absorbed by the provider retry policy instead. Tests set this to 0.
+     */
+    private long calibrationChatGapMs = 7000L;
+
     /** Verification results remembered per (skill, excerpt) so What-if is free. */
     private int verifyCacheEntries = 500;
 
@@ -79,6 +94,14 @@ public class SemanticProperties {
 
     /** Exposes GET /api/admin/semantic/calibration. Off by default. */
     private boolean calibrationEndpoint = false;
+
+    /**
+     * Score all three built-in query templates in the calibration sweep instead
+     * of just the active one. Off by default: the comparison was a one-off
+     * experiment, the plain {@code "{skill}"} form won, and three forms cost
+     * three embeddings per skill.
+     */
+    private boolean calibrationCompareTemplates = false;
 
     /** Credit given to a skill that is semantically (not exactly) supported. */
     private double semanticCredit = 0.60;
@@ -157,6 +180,14 @@ public class SemanticProperties {
         return Math.max(1, verifyTimeoutSeconds);
     }
 
+    public long getCalibrationChatGapMs() {
+        return calibrationChatGapMs;
+    }
+
+    public void setCalibrationChatGapMs(long calibrationChatGapMs) {
+        this.calibrationChatGapMs = calibrationChatGapMs;
+    }
+
     public void setVerifyTimeoutSeconds(int verifyTimeoutSeconds) {
         this.verifyTimeoutSeconds = verifyTimeoutSeconds;
     }
@@ -183,6 +214,14 @@ public class SemanticProperties {
 
     public void setCalibrationEndpoint(boolean calibrationEndpoint) {
         this.calibrationEndpoint = calibrationEndpoint;
+    }
+
+    public boolean isCalibrationCompareTemplates() {
+        return calibrationCompareTemplates;
+    }
+
+    public void setCalibrationCompareTemplates(boolean calibrationCompareTemplates) {
+        this.calibrationCompareTemplates = calibrationCompareTemplates;
     }
 
     public double getSemanticCredit() {

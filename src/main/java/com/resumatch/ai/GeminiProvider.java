@@ -66,6 +66,10 @@ public class GeminiProvider implements AiProvider {
     private final String thinkingLevel;
     private final HttpClient http;
     private final ObjectMapper json;
+    /** Sleep hook: real in production, a no-op in tests so the suite stays fast. */
+    private final RetryPolicy.Sleeper sleeper;
+    /** Optional direct sink for failure reasons; normally AiService copies them. */
+    private final AiFailureRecorder recorder;
 
     @Autowired
     public GeminiProvider(
@@ -81,14 +85,45 @@ public class GeminiProvider implements AiProvider {
             @Value("${resumatch.ai.gemini.base-url:" + DEFAULT_BASE_URL + "}") String baseUrl) {
         this(resolveKey(apiKey, legacyApiKey), chatModel, embedModel, embedDimensions, maxOutputTokens,
                 thinkingLevel, timeoutSeconds, embedTimeoutSeconds,
-                baseUrl == null || baseUrl.isBlank() ? DEFAULT_BASE_URL : baseUrl.trim());
+                baseUrl == null || baseUrl.isBlank() ? DEFAULT_BASE_URL : baseUrl.trim(),
+                RetryPolicy.REAL_SLEEPER);
     }
 
     /** Test-only factory: lets unit tests point at a local mock server. */
     public static GeminiProvider forTests(String apiKey, String chatModel, String embedModel, int timeoutSeconds,
                                    String baseUrl, int maxOutputTokens, String thinkingLevel) {
         return new GeminiProvider(apiKey, chatModel, embedModel, 768, maxOutputTokens, thinkingLevel,
-                timeoutSeconds, timeoutSeconds, baseUrl);
+                timeoutSeconds, timeoutSeconds, baseUrl, RetryPolicy.REAL_SLEEPER);
+    }
+
+    /**
+     * Test factory that does not sleep between retries. The schedule itself is
+     * asserted directly in RetryPolicyTest; the provider tests only care about
+     * WHICH attempts happen, so waiting 2-8 s each would be pure latency.
+     */
+    public static GeminiProvider forTestsNoSleep(String apiKey, String chatModel, String embedModel,
+                                   int chatTimeoutSeconds, int embedTimeoutSeconds,
+                                   String baseUrl, int maxOutputTokens, String thinkingLevel) {
+        return new GeminiProvider(apiKey, chatModel, embedModel, 768, maxOutputTokens, thinkingLevel,
+                chatTimeoutSeconds, embedTimeoutSeconds, baseUrl, millis -> { });
+    }
+
+    /** As above with a sleeper that records the waits instead of skipping them. */
+    static GeminiProvider forTestsNoSleep(String apiKey, String chatModel, String embedModel,
+                                   int chatTimeoutSeconds, int embedTimeoutSeconds,
+                                   String baseUrl, int maxOutputTokens, String thinkingLevel,
+                                   RetryPolicy.Sleeper sleeper) {
+        return new GeminiProvider(apiKey, chatModel, embedModel, 768, maxOutputTokens, thinkingLevel,
+                chatTimeoutSeconds, embedTimeoutSeconds, baseUrl, sleeper);
+    }
+
+    /** Test factory that also collects failure reasons directly (no AiService needed). */
+    static GeminiProvider forTestsNoSleep(String apiKey, String chatModel, String embedModel,
+                                   int chatTimeoutSeconds, int embedTimeoutSeconds,
+                                   String baseUrl, int maxOutputTokens, String thinkingLevel,
+                                   AiFailureRecorder recorder) {
+        return new GeminiProvider(apiKey, chatModel, embedModel, 768, maxOutputTokens, thinkingLevel,
+                chatTimeoutSeconds, embedTimeoutSeconds, baseUrl, millis -> { }, recorder);
     }
 
     /** Test-only factory when chat and embedding timeouts must differ. */
@@ -96,12 +131,21 @@ public class GeminiProvider implements AiProvider {
                                    int chatTimeoutSeconds, int embedTimeoutSeconds,
                                    String baseUrl, int maxOutputTokens, String thinkingLevel) {
         return new GeminiProvider(apiKey, chatModel, embedModel, 768, maxOutputTokens, thinkingLevel,
-                chatTimeoutSeconds, embedTimeoutSeconds, baseUrl);
+                chatTimeoutSeconds, embedTimeoutSeconds, baseUrl, RetryPolicy.REAL_SLEEPER);
     }
 
     private GeminiProvider(String apiKey, String chatModel, String embedModel, int embedDimensions,
                            int maxOutputTokens, String thinkingLevel,
-                           int timeoutSeconds, int embedTimeoutSeconds, String baseUrl) {
+                           int timeoutSeconds, int embedTimeoutSeconds, String baseUrl,
+                           RetryPolicy.Sleeper sleeper) {
+        this(apiKey, chatModel, embedModel, embedDimensions, maxOutputTokens, thinkingLevel,
+                timeoutSeconds, embedTimeoutSeconds, baseUrl, sleeper, null);
+    }
+
+    private GeminiProvider(String apiKey, String chatModel, String embedModel, int embedDimensions,
+                           int maxOutputTokens, String thinkingLevel,
+                           int timeoutSeconds, int embedTimeoutSeconds, String baseUrl,
+                           RetryPolicy.Sleeper sleeper, AiFailureRecorder recorder) {
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.chatModel = chatModel;
         this.embedModel = embedModel;
@@ -115,6 +159,8 @@ public class GeminiProvider implements AiProvider {
                 .connectTimeout(Duration.ofSeconds(Math.min(10, this.timeoutSeconds)))
                 .build();
         this.json = new ObjectMapper();
+        this.sleeper = sleeper == null ? RetryPolicy.REAL_SLEEPER : sleeper;
+        this.recorder = recorder;
     }
 
     /** New property wins; the pre-v2 resumatch.gemini.api-key still works when it is empty. */
@@ -194,37 +240,83 @@ public class GeminiProvider implements AiProvider {
         }
 
         URI uri = URI.create(baseUrl + chatModel + ":generateContent");
+
+        // Retry transient upstream trouble (503 "high demand", 429, 500, timeouts)
+        // with backoff. Without this, one busy minute silently loses every
+        // candidate skill the verifier was asked about.
+        for (int attempt = 1; attempt <= RetryPolicy.MAX_ATTEMPTS; attempt++) {
+            try {
+                HttpResponse<String> resp = http.send(request(uri, payload, Math.max(1, timeoutSeconds)),
+                        HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() / 100 != 2) {
+                    String detail = bodyError(resp.body());
+                    noteFailure(AiFailureRecorder.chatKey(), resp.statusCode(),
+                            AiFailureRecorder.http(resp.statusCode(), detail));
+                    if (RetryPolicy.isRetryableStatus(resp.statusCode())
+                            && attempt < RetryPolicy.MAX_ATTEMPTS) {
+                        long retryAfter = RetryPolicy.parseRetryAfter(
+                                resp.headers().firstValue("Retry-After").orElse(null));
+                        long wait = RetryPolicy.delayMillis(attempt, retryAfter);
+                        log.warn("gemini: chat failed (status={}, model={}, error={})",
+                                resp.statusCode(), chatModel, detail);
+                        if (!sleepBeforeRetry("chat", attempt, wait, "HTTP " + resp.statusCode())) {
+                            return Optional.empty();
+                        }
+                        continue;
+                    }
+                    log.warn("gemini: chat failed (status={}, model={}, error={}) - gave up after {} attempt(s)",
+                            resp.statusCode(), chatModel, detail, attempt);
+                    return Optional.empty();
+                }
+                JsonNode root = json.readTree(resp.body());
+                String finishReason = root.path("candidates").path(0).path("finishReason").asText("");
+                if ("MAX_TOKENS".equals(finishReason)) {
+                    // The visible answer was cut off - thinking tokens consume this budget too.
+                    log.warn("gemini: output truncated (provider=gemini, model={}, finishReason={}, "
+                                    + "maxOutputTokens={}) - returning partial text; raise resumatch.ai.max-output-tokens",
+                            chatModel, finishReason, effectiveMax);
+                }
+                JsonNode text = root.path("candidates").path(0).path("content").path("parts").path(0).path("text");
+                String out = text.isMissingNode() ? "" : text.asText("").trim();
+                if (out.isEmpty()) {
+                    log.warn("gemini: chat returned no text (model={}, finishReason={})",
+                            chatModel, finishReason.isEmpty() ? "unknown" : finishReason);
+                    noteFailure(AiFailureRecorder.chatKey(), resp.statusCode(), "empty response (finishReason="
+                            + (finishReason.isEmpty() ? "unknown" : finishReason) + ")");
+                    return Optional.empty();
+                }
+                return Optional.of(out);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                noteException(AiFailureRecorder.chatKey(), e);
+                return Optional.empty();
+            } catch (Exception e) {
+                noteException(AiFailureRecorder.chatKey(), e);
+                if (RetryPolicy.isRetryableException(e) && attempt < RetryPolicy.MAX_ATTEMPTS) {
+                    log.warn("gemini: chat call failed (model={}, error={})", chatModel, shortError(e));
+                    long wait = RetryPolicy.delayMillis(attempt, -1L);
+                    if (!sleepBeforeRetry("chat", attempt, wait, e.getClass().getSimpleName())) {
+                        return Optional.empty();
+                    }
+                    continue;
+                }
+                log.warn("gemini: chat call failed (model={}, error={}) - gave up after {} attempt(s)",
+                        chatModel, shortError(e), attempt);
+                return Optional.empty();
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** Sleep between attempts. Returns false when the thread was interrupted. */
+    private boolean sleepBeforeRetry(String what, int attempt, long waitMs, String why) {
+        RetryPolicy.logRetry(log, "gemini", what, attempt, waitMs, why);
         try {
-            HttpResponse<String> resp = http.send(request(uri, payload, Math.max(1, timeoutSeconds)),
-                    HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() / 100 != 2) {
-                log.warn("gemini: chat failed (status={}, model={}, error={})",
-                        resp.statusCode(), chatModel, bodyError(resp.body()));
-                noteFailure(AiFailureRecorder.chatKey(), resp.statusCode(), AiFailureRecorder.http(resp.statusCode(), bodyError(resp.body())));
-                return Optional.empty();
-            }
-            JsonNode root = json.readTree(resp.body());
-            String finishReason = root.path("candidates").path(0).path("finishReason").asText("");
-            if ("MAX_TOKENS".equals(finishReason)) {
-                // The visible answer was cut off - thinking tokens consume this budget too.
-                log.warn("gemini: output truncated (provider=gemini, model={}, finishReason={}, "
-                                + "maxOutputTokens={}) - returning partial text; raise resumatch.ai.max-output-tokens",
-                        chatModel, finishReason, effectiveMax);
-            }
-            JsonNode text = root.path("candidates").path(0).path("content").path("parts").path(0).path("text");
-            String out = text.isMissingNode() ? "" : text.asText("").trim();
-            if (out.isEmpty()) {
-                log.warn("gemini: chat returned no text (model={}, finishReason={})",
-                        chatModel, finishReason.isEmpty() ? "unknown" : finishReason);
-                noteFailure(AiFailureRecorder.chatKey(), resp.statusCode(), "empty response (finishReason="
-                        + (finishReason.isEmpty() ? "unknown" : finishReason) + ")");
-                return Optional.empty();
-            }
-            return Optional.of(out);
-        } catch (Exception e) {
-            log.warn("gemini: chat call failed (model={}, error={})", chatModel, shortError(e));
-            noteException(AiFailureRecorder.chatKey(), e);
-            return Optional.empty();
+            sleeper.sleep(waitMs);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 
@@ -252,29 +344,58 @@ public class GeminiProvider implements AiProvider {
         }
 
         URI uri = URI.create(baseUrl + embedModel + ":embedContent");
-        try {
-            HttpResponse<String> resp = http.send(request(uri, payload, embedTimeoutSeconds), HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() / 100 != 2) {
-                log.warn("gemini: embed failed (status={}, model={}, error={})",
-                        resp.statusCode(), embedModel, bodyError(resp.body()));
-                noteFailure(AiFailureRecorder.embedKey(), resp.statusCode(), AiFailureRecorder.http(resp.statusCode(), bodyError(resp.body())));
+        // Same transient-failure policy as chat and batch embed: 429/500/503 and
+        // connect/timeout failures are worth three retries; a bad key is not.
+        for (int attempt = 1; attempt <= RetryPolicy.MAX_ATTEMPTS; attempt++) {
+            try {
+                HttpResponse<String> resp = http.send(request(uri, payload, embedTimeoutSeconds),
+                        HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() / 100 != 2) {
+                    String detail = bodyError(resp.body());
+                    log.warn("gemini: embed failed (status={}, model={}, error={})",
+                            resp.statusCode(), embedModel, detail);
+                    noteFailure(AiFailureRecorder.embedKey(), resp.statusCode(),
+                            AiFailureRecorder.http(resp.statusCode(), detail));
+                    if (RetryPolicy.isRetryableStatus(resp.statusCode())
+                            && attempt < RetryPolicy.MAX_ATTEMPTS) {
+                        long retryAfter = RetryPolicy.parseRetryAfter(
+                                resp.headers().firstValue("Retry-After").orElse(null));
+                        long wait = RetryPolicy.delayMillis(attempt, retryAfter);
+                        if (!sleepBeforeRetry("embed", attempt, wait, "HTTP " + resp.statusCode())) {
+                            return Optional.empty();
+                        }
+                        continue;
+                    }
+                    return Optional.empty();
+                }
+                JsonNode values = json.readTree(resp.body()).path("embedding").path("values");
+                if (!values.isArray() || values.isEmpty()) {
+                    log.warn("gemini: embed returned no vector (model={})", embedModel);
+                    return Optional.empty();
+                }
+                double[] vector = new double[values.size()];
+                for (int i = 0; i < vector.length; i++) {
+                    vector[i] = values.get(i).asDouble();
+                }
+                return Optional.of(vector);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                noteException(AiFailureRecorder.embedKey(), e);
+                return Optional.empty();
+            } catch (Exception e) {
+                log.warn("gemini: embed call failed (model={}, error={})", embedModel, shortError(e));
+                noteException(AiFailureRecorder.embedKey(), e);
+                if (RetryPolicy.isRetryableException(e) && attempt < RetryPolicy.MAX_ATTEMPTS) {
+                    long wait = RetryPolicy.delayMillis(attempt, -1L);
+                    if (!sleepBeforeRetry("embed", attempt, wait, e.getClass().getSimpleName())) {
+                        return Optional.empty();
+                    }
+                    continue;
+                }
                 return Optional.empty();
             }
-            JsonNode values = json.readTree(resp.body()).path("embedding").path("values");
-            if (!values.isArray() || values.isEmpty()) {
-                log.warn("gemini: embed returned no vector (model={})", embedModel);
-                return Optional.empty();
-            }
-            double[] vector = new double[values.size()];
-            for (int i = 0; i < vector.length; i++) {
-                vector[i] = values.get(i).asDouble();
-            }
-            return Optional.of(vector);
-        } catch (Exception e) {
-            log.warn("gemini: embed call failed (model={}, error={})", embedModel, shortError(e));
-            noteException(AiFailureRecorder.embedKey(), e);
-            return Optional.empty();
         }
+        return Optional.empty();
     }
 
     /**
@@ -308,42 +429,75 @@ public class GeminiProvider implements AiProvider {
         }
 
         URI uri = URI.create(baseUrl + embedModel + ":batchEmbedContents");
-        try {
-            HttpResponse<String> resp = http.send(request(uri, payload, embedTimeoutSeconds), HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() / 100 != 2) {
-                // 429 / 5xx / bad payload: give up immediately, no retry loop;
-                // the calibration sweep retries, the scoring path does not.
-                log.warn("gemini: batch embed failed (status={}, model={}, error={})",
-                        resp.statusCode(), embedModel, bodyError(resp.body()));
-                noteFailure(AiFailureRecorder.embedKey(), resp.statusCode(), AiFailureRecorder.http(resp.statusCode(), bodyError(resp.body())));
-                return Optional.empty();
-            }
-            JsonNode embeddings = json.readTree(resp.body()).path("embeddings");
-            if (!embeddings.isArray() || embeddings.size() != texts.size()) {
-                log.warn("gemini: batch embed returned {}{} vectors for {} texts (model={})",
-                        embeddings.isArray() ? embeddings.size() : "no",
-                        embeddings.isArray() ? "" : "n/a", texts.size(), embedModel);
-                return Optional.empty();
-            }
-            List<double[]> out = new java.util.ArrayList<>(texts.size());
-            for (JsonNode emb : embeddings) {
-                JsonNode values = emb.path("values");
-                if (!values.isArray() || values.isEmpty()) {
-                    log.warn("gemini: batch embed response missing a vector (model={})", embedModel);
+        // Same transient-failure policy as chat: a 429 or a 503 on the one
+        // embedding call an application makes should not silently cost that
+        // application its semantic score. Non-transient statuses (400/401/403)
+        // still fail on the first try.
+        for (int attempt = 1; attempt <= RetryPolicy.MAX_ATTEMPTS; attempt++) {
+            try {
+                HttpResponse<String> resp = http.send(request(uri, payload, embedTimeoutSeconds),
+                        HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() / 100 != 2) {
+                    String detail = bodyError(resp.body());
+                    noteFailure(AiFailureRecorder.embedKey(), resp.statusCode(),
+                            AiFailureRecorder.http(resp.statusCode(), detail));
+                    if (RetryPolicy.isRetryableStatus(resp.statusCode())
+                            && attempt < RetryPolicy.MAX_ATTEMPTS) {
+                        long retryAfter = RetryPolicy.parseRetryAfter(
+                                resp.headers().firstValue("Retry-After").orElse(null));
+                        long wait = RetryPolicy.delayMillis(attempt, retryAfter);
+                        log.warn("gemini: batch embed failed (status={}, model={}, error={})",
+                                resp.statusCode(), embedModel, detail);
+                        if (!sleepBeforeRetry("batch embed", attempt, wait, "HTTP " + resp.statusCode())) {
+                            return Optional.empty();
+                        }
+                        continue;
+                    }
+                    log.warn("gemini: batch embed failed (status={}, model={}, error={}) - gave up after {} attempt(s)",
+                            resp.statusCode(), embedModel, detail, attempt);
                     return Optional.empty();
                 }
-                double[] vector = new double[values.size()];
-                for (int i = 0; i < vector.length; i++) {
-                    vector[i] = values.get(i).asDouble();
+                JsonNode embeddings = json.readTree(resp.body()).path("embeddings");
+                if (!embeddings.isArray() || embeddings.size() != texts.size()) {
+                    log.warn("gemini: batch embed returned {}{} vectors for {} texts (model={})",
+                            embeddings.isArray() ? embeddings.size() : "no",
+                            embeddings.isArray() ? "" : "n/a", texts.size(), embedModel);
+                    return Optional.empty();
                 }
-                out.add(vector);
+                List<double[]> out = new java.util.ArrayList<>(texts.size());
+                for (JsonNode emb : embeddings) {
+                    JsonNode values = emb.path("values");
+                    if (!values.isArray() || values.isEmpty()) {
+                        log.warn("gemini: batch embed response missing a vector (model={})", embedModel);
+                        return Optional.empty();
+                    }
+                    double[] vector = new double[values.size()];
+                    for (int i = 0; i < vector.length; i++) {
+                        vector[i] = values.get(i).asDouble();
+                    }
+                    out.add(vector);
+                }
+                return Optional.of(out);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                noteException(AiFailureRecorder.embedKey(), e);
+                return Optional.empty();
+            } catch (Exception e) {
+                noteException(AiFailureRecorder.embedKey(), e);
+                if (RetryPolicy.isRetryableException(e) && attempt < RetryPolicy.MAX_ATTEMPTS) {
+                    log.warn("gemini: batch embed call failed (model={}, error={})", embedModel, shortError(e));
+                    long wait = RetryPolicy.delayMillis(attempt, -1L);
+                    if (!sleepBeforeRetry("batch embed", attempt, wait, e.getClass().getSimpleName())) {
+                        return Optional.empty();
+                    }
+                    continue;
+                }
+                log.warn("gemini: batch embed call failed (model={}, error={}) - gave up after {} attempt(s)",
+                        embedModel, shortError(e), attempt);
+                return Optional.empty();
             }
-            return Optional.of(out);
-        } catch (Exception e) {
-            log.warn("gemini: batch embed call failed (model={}, error={})", embedModel, shortError(e));
-            noteException(AiFailureRecorder.embedKey(), e);
-            return Optional.empty();
         }
+        return Optional.empty();
     }
 
     private HttpRequest request(URI uri, String body, int timeoutForCall) {
@@ -362,6 +516,11 @@ public class GeminiProvider implements AiProvider {
     private void noteFailure(String operation, int status, String reason) {
         lastFailure.put(operation, reason);
         lastStatus.put(operation, status);
+        if (recorder != null) {
+            // Only set in tests and in the wiring AiService uses anyway; the
+            // normal path copies these out through reportFailure().
+            recorder.record(operation, reason, status);
+        }
     }
 
     private void noteException(String operation, Exception e) {
@@ -371,10 +530,11 @@ public class GeminiProvider implements AiProvider {
     }
 
     @Override
-    public void reportFailure(AiFailureRecorder recorder, String operation) {
+    public void reportFailure(AiFailureRecorder target, String operation) {
+        AiFailureRecorder sink = target != null ? target : recorder;
         String reason = lastFailure.get(operation);
-        if (reason != null && recorder != null) {
-            recorder.record(operation, reason, lastStatus.getOrDefault(operation, 0));
+        if (reason != null && sink != null) {
+            sink.record(operation, reason, lastStatus.getOrDefault(operation, 0));
         }
     }
 

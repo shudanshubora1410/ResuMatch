@@ -69,6 +69,8 @@ public class SemanticCalibrationService {
     static final int EMBED_BATCH = 8;
     /** Longest wait we will honour from Retry-After. */
     static final long RETRY_MAX_WAIT_MS = 60_000L;
+    /** Pacing sleeps in slices so an interrupt is honoured quickly. */
+    static final long PACING_SLICE_MS = 250L;
 
     private final UserRepository userRepo;
     private final ResumeRepository resumeRepo;
@@ -86,8 +88,12 @@ public class SemanticCalibrationService {
     private final AtomicInteger embedCalls = new AtomicInteger();
     /** Bumped by every retry, so a 429-heavy run is visible in the output. */
     private final AtomicInteger retries = new AtomicInteger();
+    /** Stage-2 chat calls this sweep that were preceded by a pacing wait. */
+    private final AtomicInteger pacedChatGaps = new AtomicInteger();
     /** Provider embed calls at the start of the sweep, so counts are per-report. */
     private int providerCallsAtStart;
+    /** Provider chat calls at the start of the sweep, for the same reason. */
+    private int chatCallsAtStart;
     /**
      * Set when a slice exhausted its retries. The rest of the sweep then fails
      * fast with the same reason instead of spending three more calls per pair
@@ -125,27 +131,65 @@ public class SemanticCalibrationService {
         Thread.sleep(Math.min(ms, RETRY_MAX_WAIT_MS));
     }
 
+    /**
+     * Waits out the configured gap before the next Stage-2 chat call.
+     *
+     * <p>The free Gemini tier rate-limits per minute, not per burst: a real sweep
+     * sent ~8 verification calls in about two seconds, was answered with 503s and
+     * then a 429, and rescued nothing. {@code calibration-chat-gap-ms} (default
+     * 7000) spaces them; tests set it to 0 and assert on this method instead of
+     * on wall-clock time.</p>
+     */
+    void paceBeforeChat() throws InterruptedException {
+        long gap = Math.max(0L, props.getCalibrationChatGapMs());
+        if (gap <= 0) {
+            return;
+        }
+        // Never sleep longer than the gap, even if the clock jumps backwards.
+        long waited = 0L;
+        while (waited < gap) {
+            long step = Math.min(gap - waited, PACING_SLICE_MS);
+            sleepMillis(step);
+            waited += step;
+        }
+        pacedChatGaps.incrementAndGet();
+    }
+
+    /** {@link #paceBeforeChat()} without the checked exception. False = interrupted. */
+    private boolean paceQuietly() {
+        try {
+            paceBeforeChat();
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
     /** First backoff step, from {@code resumatch.semantic.retry-base-ms}. */
     long retryBaseMs() {
         return Math.max(0L, props.getRetryBaseMs());
     }
 
     /** One resume of one seeker, ready to score. */
-    private record SeekerResume(String email, String name, ResumeExtractionEntity extraction) {
+    record SeekerResume(String email, String name, ResumeExtractionEntity extraction) {
     }
 
     /** Everything the endpoint returns. */
     public Map<String, Object> report() {
         embedCalls.set(0);
         retries.set(0);
+        pacedChatGaps.set(0);
         sweepAbortReason = null;
         providerCallsAtStart = ai.providerEmbeddingCalls();
+        chatCallsAtStart = ai.chatCalls();
         ai.resetFailures();
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("thresholds", thresholds());
         out.put("queryTemplates", SemanticMatchService.BUILT_IN_QUERY_TEMPLATES);
         out.put("activeQueryTemplate", props.getSkillQueryTemplate());
+        out.put("compareTemplates", props.isCalibrationCompareTemplates());
 
         List<SeekerResume> resumes = latestSeekerResumes();
         out.put("resumes", resumes.size());
@@ -322,7 +366,7 @@ public class SemanticCalibrationService {
         row.put("skill", skill);
         row.put("importance", importance);
         row.put("exactMatched", exact);
-        SemanticMatchService.SkillForms forms = matcher.scoreSkillForms(chunks, chunkVectors, skill);
+        SemanticMatchService.SkillForms forms = scoreForms(chunks, chunkVectors, skill);
         if (forms.failed) {
             // The forms share the chunk vectors, so this is one embed failure, not four.
             row.put("error", embedFailureReason());
@@ -371,6 +415,18 @@ public class SemanticCalibrationService {
             }
         }
         return true;
+    }
+
+    /**
+     * All three templates when the comparison is switched on, the active one
+     * otherwise. The default is the active one only: comparing templates was a
+     * one-off experiment and three forms cost three embeddings per skill.
+     */
+    private SemanticMatchService.SkillForms scoreForms(List<String> chunks,
+                                                       List<double[]> chunkVectors, String skill) {
+        return props.isCalibrationCompareTemplates()
+                ? matcher.scoreSkillForms(chunks, chunkVectors, skill)
+                : matcher.scoreActiveForm(chunks, chunkVectors, skill);
     }
 
     private SemanticMatchService.SkillForm activeForm(SemanticMatchService.SkillForms forms) {
@@ -476,7 +532,7 @@ public class SemanticCalibrationService {
         );
     }
 
-    private Map<String, ResumeExtractionEntity> byResumeKey(List<SeekerResume> resumes) {
+    Map<String, ResumeExtractionEntity> byResumeKey(List<SeekerResume> resumes) {
         Map<String, ResumeExtractionEntity> map = new LinkedHashMap<>();
         for (SeekerResume sr : resumes) {
             String email = sr.email() == null ? "" : sr.email().toLowerCase();
@@ -521,7 +577,7 @@ public class SemanticCalibrationService {
                 vectorCache.put(c.resumeKey(), got.get());
             }
             List<double[]> vectors = vectorCache.get(c.resumeKey());
-            SemanticMatchService.SkillForms forms = matcher.scoreSkillForms(chunks, vectors, c.phrase());
+            SemanticMatchService.SkillForms forms = scoreForms(chunks, vectors, c.phrase());
             if (forms.failed) {
                 // The skill query itself failed to embed; say why, not "embed-failed".
                 row.put("error", ai.embeddingProviderName().equals(AiService.NONE)
@@ -754,7 +810,7 @@ public class SemanticCalibrationService {
      * <p>Skipped with a clear reason when there is no chat key, because retrieval
      * alone cannot answer the question - that is the whole point of Stage 2.</p>
      */
-    private Map<String, Object> stage2Report(List<LabelledCase> cases) {
+    Map<String, Object> stage2Report(List<LabelledCase> cases) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("candidateThreshold", props.getCandidateThreshold());
         if (!ai.isChatConfigured()) {
@@ -767,6 +823,7 @@ public class SemanticCalibrationService {
         Map<String, List<String>> chunkCache = new LinkedHashMap<>();
         Map<String, List<double[]>> vectorCache = new LinkedHashMap<>();
         int tp = 0, fp = 0, fn = 0, tn = 0;
+        boolean interrupted = false;
         List<Object> rows = new ArrayList<>();
 
         for (LabelledCase c : cases) {
@@ -784,7 +841,7 @@ public class SemanticCalibrationService {
                 vectorCache.put(c.resumeKey(), got.get());
             }
             SemanticMatchService.SkillForms forms =
-                    matcher.scoreSkillForms(chunks, vectorCache.get(c.resumeKey()), c.phrase());
+                    scoreForms(chunks, vectorCache.get(c.resumeKey()), c.phrase());
             if (forms.failed) {
                 continue;
             }
@@ -796,7 +853,14 @@ public class SemanticCalibrationService {
             // The same accept rule the scoring path uses: verify, then require a quote.
             boolean rescued = false;
             String evidence = null;
+            String verifyError = null;
             if (candidate) {
+                // Space the calls out; a burst is what drew the 503s and the 429.
+                if (!paceQuietly()) {
+                    // Cancelled mid-sweep: stop asking and report what we have.
+                    interrupted = true;
+                    break;
+                }
                 Map<String, SkillVerifier.Verification> verdicts = verifier.verify(
                         List.of(new SkillVerifier.Candidate(c.phrase(),
                                 chunks.get(active.bestChunkIndex), active.bestChunkCosine)));
@@ -804,6 +868,14 @@ public class SemanticCalibrationService {
                 if (v != null && v.supported()) {
                     rescued = true;
                     evidence = v.evidence();
+                } else if (v != null) {
+                    // Why not: the transport reason ("HTTP 503 (chat)") or the
+                    // model's own answer ("model said no", "quote not found in resume").
+                    verifyError = v.reason();
+                } else {
+                    // No row at all: the whole batch failed. The verifier knows why.
+                    String why = verifier.lastBatchReason();
+                    verifyError = why == null ? "model did not answer for this skill" : why;
                 }
             }
             if (rescued && c.expected()) {
@@ -823,10 +895,16 @@ public class SemanticCalibrationService {
             row.put("candidate", candidate);
             row.put("rescued", rescued);
             row.put("evidence", evidence);
+            // Only set when the skill WAS a candidate and was not rescued; a
+            // skill below the gate never asked the model, so there is no error.
+            row.put("verifyError", verifyError);
             rows.add(row);
         }
 
         out.put("available", true);
+        if (interrupted) {
+            out.put("interrupted", true);
+        }
         out.put("cases", rows.size());
         out.put("tp", tp);
         out.put("fp", fp);
@@ -914,7 +992,8 @@ public class SemanticCalibrationService {
 
     // ------------------------------------------------------------------ inputs
 
-    private List<SeekerResume> latestSeekerResumes() {
+    /** Latest extraction per seeker. Package-private so the stage-2 test can replace it. */
+    List<SeekerResume> latestSeekerResumes() {
         List<SeekerResume> out = new ArrayList<>();
         List<UserEntity> seekers = userRepo.findByRole(Role.SEEKER);
         seekers.sort(Comparator.comparing(u -> u.email == null ? "" : u.email));
@@ -1043,9 +1122,13 @@ public class SemanticCalibrationService {
         // 429 counts twice, because it cost quota twice.
         c.put("embeddingCalls", ai.providerEmbeddingCalls() - providerCallsAtStart);
         c.put("embedAttempts", embedCalls.get());
-        c.put("chatCalls", verifier.chatCallCount());
+        // Provider chat calls this sweep (cache hits and failed batches excluded),
+        // not since JVM start - the sweep is what the report is about.
+        c.put("chatCalls", ai.chatCalls() - chatCallsAtStart);
         c.put("retries", retries.get());
         c.put("chatConfigured", ai.isChatConfigured());
+        c.put("pacedChatGaps", pacedChatGaps.get());
+        c.put("calibrationChatGapMs", props.getCalibrationChatGapMs());
         return c;
     }
 

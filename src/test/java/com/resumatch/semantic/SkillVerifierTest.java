@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class SkillVerifierTest {
 
     /** Scriptable chat provider: replies in order, records calls. */
-    static final class ScriptedChat implements AiProvider {
+    static class ScriptedChat implements AiProvider {
         final List<Optional<String>> replies = new ArrayList<>();
         final List<String> userPrompts = new ArrayList<>();
         final List<String> usedKeys = new ArrayList<>();
@@ -333,5 +333,132 @@ class SkillVerifierTest {
             at += needle.length();
         }
         return n;
+    }
+
+    // ------------------------------------------------------- why, not just "no"
+
+    @Test
+    void aModelThatSaysNoExplainsItself() {
+        ScriptedChat chat = new ScriptedChat();
+        chat.replies.add(Optional.of("[{\"skill\":\"Kafka\",\"supported\":false}]"));
+        SkillVerifier v = verifier(chat, props());
+
+        SkillVerifier.Verification out = v
+                .verify(List.of(candidate("Kafka", "Built event pipelines.")))
+                .get("Kafka");
+
+        assertNotNull(out);
+        assertFalse(out.supported());
+        assertEquals(SkillVerifier.REASON_NO_SUPPORT, out.reason());
+        assertTrue(out.rejected());
+    }
+
+    @Test
+    void anInventedQuoteSaysQuoteNotFound() {
+        ScriptedChat chat = new ScriptedChat();
+        chat.replies.add(Optional.of("[{\"skill\":\"Kafka\",\"supported\":true,"
+                + "\"evidence\":\"operated a Kafka cluster on Mars\"}]"));
+        SkillVerifier v = verifier(chat, props());
+
+        SkillVerifier.Verification out = v
+                .verify(List.of(candidate("Kafka", "Built event pipelines.")))
+                .get("Kafka");
+
+        assertNotNull(out);
+        assertEquals(SkillVerifier.REASON_QUOTE_NOT_FOUND, out.reason(),
+                "the model's quote is not in the text it was shown");
+    }
+
+    @Test
+    void supportWithoutEvidenceSaysNoEvidenceQuoted() {
+        ScriptedChat chat = new ScriptedChat();
+        chat.replies.add(Optional.of("[{\"skill\":\"Kafka\",\"supported\":true,\"evidence\":\"\"}]"));
+        SkillVerifier v = verifier(chat, props());
+
+        assertEquals(SkillVerifier.REASON_NO_EVIDENCE,
+                v.verify(List.of(candidate("Kafka", "Built event pipelines."))).get("Kafka").reason());
+    }
+
+    @Test
+    void anAcceptedSkillHasNoReason() {
+        ScriptedChat chat = new ScriptedChat();
+        chat.replies.add(Optional.of("[{\"skill\":\"Kafka\",\"supported\":true,"
+                + "\"evidence\":\"Built event pipelines\"}]"));
+        SkillVerifier v = verifier(chat, props());
+
+        SkillVerifier.Verification out = v
+                .verify(List.of(candidate("Kafka", "Built event pipelines."))).get("Kafka");
+
+        assertTrue(out.supported());
+        assertNull(out.reason(), "a reason on a successful verdict would read as a warning");
+    }
+
+    @Test
+    void aFailedChatCallExplainsTheBatch() {
+        ScriptedChat chat = new ScriptedChat();
+        chat.replies.add(Optional.empty());
+        SkillVerifier v = verifier(chat, props());
+
+        assertTrue(v.verify(List.of(candidate("Kafka", "Built event pipelines."))).isEmpty());
+        assertNotNull(v.lastBatchReason(),
+                "0 of 10 rescued with no reason was the exact failure of the real run");
+        assertEquals("chat call failed", v.lastBatchReason(),
+                "with no provider reason recorded, say that the call failed - not nothing");
+    }
+
+    @Test
+    void aProviderStatusIsCarriedIntoTheBatchReason() {
+        // This is the real-run shape: the provider gave up with HTTP 503, so the
+        // row must say "HTTP 503 (chat)" rather than "0 rescued".
+        ScriptedChat chat = new ScriptedChat() {
+            @Override
+            public void reportFailure(com.resumatch.ai.AiFailureRecorder recorder, String operation) {
+                if (com.resumatch.ai.AiFailureRecorder.chatKey().equals(operation)) {
+                    recorder.record(operation, "HTTP 503: high demand", 503);
+                }
+            }
+        };
+        chat.replies.add(Optional.empty());
+        SkillVerifier v = verifier(chat, props());
+
+        assertTrue(v.verify(List.of(candidate("Kafka", "Built event pipelines."))).isEmpty());
+        assertEquals("HTTP 503 (chat): high demand", v.lastBatchReason());
+    }
+
+    @Test
+    void unusableJsonNamesItself() {
+        ScriptedChat chat = new ScriptedChat();
+        chat.replies.add(Optional.of("I think Kafka is probably fine?"));
+        SkillVerifier v = verifier(chat, props());
+
+        assertTrue(v.verify(List.of(candidate("Kafka", "Built event pipelines."))).isEmpty());
+        assertEquals(SkillVerifier.REASON_UNUSABLE_JSON, v.lastBatchReason());
+    }
+
+    @Test
+    void noChatProviderNamesItself() {
+        // No provider is configured at all - that is the state the reason is for.
+        SkillVerifier v = new SkillVerifier(new AiService(List.of(), "none", "none", true), props());
+
+        assertTrue(v.verify(List.of(candidate("Kafka", "Built event pipelines."))).isEmpty());
+        assertEquals(SkillVerifier.REASON_NO_CHAT, v.lastBatchReason());
+    }
+
+    @Test
+    void aSuccessfulBatchClearsTheStaleReason() {
+        ScriptedChat chat = new ScriptedChat();
+        chat.replies.add(Optional.of("garbage"));
+        SkillVerifier v = verifier(chat, props());
+        v.verify(List.of(candidate("Kafka", "Built event pipelines.")));
+        assertEquals(SkillVerifier.REASON_UNUSABLE_JSON, v.lastBatchReason());
+
+        // A different excerpt, so the per-(skill, excerpt) cache does not answer
+        // for the second call; the batch reason must still be cleared. The script
+        // is replaced wholesale because the fake keeps its last reply in place.
+        chat.replies.clear();
+        chat.replies.add(Optional.of("[{\"skill\":\"Kafka\",\"supported\":true,"
+                + "\"evidence\":\"Built event pipelines\"}]"));
+        v.verify(List.of(candidate("Kafka", "Built event pipelines for the ledger team.")));
+        assertNull(v.lastBatchReason(), "an old failure must not be reported as the new outcome");
     }
 }

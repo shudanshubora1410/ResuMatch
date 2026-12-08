@@ -61,6 +61,13 @@ public class SkillVerifier {
     /** Bounded LRU: SHA-256(skill + excerpt) -> decision. Makes What-if free. */
     private final Map<String, Verification> cache;
 
+    /**
+     * Why the last {@link #verify} batch produced no verdicts at all, or null if
+     * the batch did produce some. Never contains resume text - only status codes,
+     * exception names and reason constants.
+     */
+    private volatile String lastBatchReason;
+
     /** Upstream chat calls that actually happened (cache hits excluded). */
     private final java.util.concurrent.atomic.AtomicInteger chatCalls =
             new java.util.concurrent.atomic.AtomicInteger();
@@ -82,12 +89,34 @@ public class SkillVerifier {
     public record Candidate(String skill, String excerpt, double cosine) {
     }
 
-    /** The model's verdict for one candidate. */
-    public record Verification(String skill, boolean supported, String evidence, String snippet) {
-        static Verification rejected(String skill) {
-            return new Verification(skill, false, null, null);
+    /**
+     * The model's verdict for one candidate.
+     *
+     * <p>{@code reason} is set on every rejection and explains it in words a
+     * person can act on - "HTTP 503 (chat)" means retry later, "quote not found
+     * in resume" means the model invented its evidence. Without it, Stage 2
+     * could only say "0 of 10 rescued" and the cause was invisible.</p>
+     */
+    public record Verification(String skill, boolean supported, String evidence, String snippet,
+                               String reason) {
+        static Verification rejected(String skill, String reason) {
+            return new Verification(skill, false, null, null, reason);
+        }
+
+        /** Convenience for callers that only care whether it was accepted. */
+        public boolean rejected() {
+            return !supported;
         }
     }
+
+    // Rejection reasons, one constant each so the wording cannot drift between
+    // the verifier, the calibration row and the tests.
+    public static final String REASON_NO_SUPPORT = "model said no";
+    public static final String REASON_NO_EVIDENCE = "no evidence quoted";
+    public static final String REASON_QUOTE_NOT_FOUND = "quote not found in resume";
+    public static final String REASON_EMPTY_QUOTE = "evidence empty after trimming";
+    public static final String REASON_UNUSABLE_JSON = "unusable JSON";
+    public static final String REASON_NO_CHAT = "no chat provider";
 
     /**
      * Verifies up to {@code maxCandidates} candidates in ONE chat call.
@@ -97,6 +126,7 @@ public class SkillVerifier {
      */
     public Map<String, Verification> verify(List<Candidate> candidates) {
         Map<String, Verification> out = new LinkedHashMap<>();
+        lastBatchReason = null;
         if (candidates == null || candidates.isEmpty()) {
             return out;
         }
@@ -122,7 +152,7 @@ public class SkillVerifier {
         if (!ai.isChatConfigured()) {
             log.warn("semantic: candidate verification skipped - no chat provider configured "
                     + "({} candidates, {} skills rescued)", batch.size(), 0);
-            return out;
+            return batchFailed(batch.size(), REASON_NO_CHAT);
         }
 
         List<Prepared> prepared = new ArrayList<>(batch.size());
@@ -139,21 +169,21 @@ public class SkillVerifier {
             // AiService is not supposed to throw, but never let a score fail here.
             log.warn("semantic: candidate verification failed ({}) - rescuing nothing",
                     e.getClass().getSimpleName());
-            return out;
+            return batchFailed(batch.size(), e.getClass().getSimpleName());
         }
         if (reply.isEmpty()) {
             // The reason comes from the provider; the prompt is never logged.
             String why = ai.lastChatFailure();
             log.warn("semantic: candidate verification returned no reply ({} candidates, reason={}) - "
                     + "rescuing nothing", batch.size(), why == null ? "unknown" : why);
-            return out;
+            return batchFailed(batch.size(), why == null ? "chat call failed" : why);
         }
 
         List<ParsedVerdict> verdicts = parse(reply.get());
         if (verdicts.isEmpty()) {
             log.warn("semantic: candidate verification reply was not usable JSON "
                     + "({} candidates) - rescuing nothing", batch.size());
-            return out;
+            return batchFailed(batch.size(), REASON_UNUSABLE_JSON);
         }
 
         Map<String, Prepared> bySkill = new LinkedHashMap<>();
@@ -169,8 +199,25 @@ public class SkillVerifier {
             cache.put(cacheKey(p.candidate().skill(), p.candidate().excerpt()), decision);
             out.put(decision.skill(), decision);
         }
-        // Candidates the model ignored are treated as not supported.
+        // Candidates the model ignored stay out of the map, exactly as before:
+        // silence is not evidence. lastBatchReason() says whether the batch as a
+        // whole failed, for callers that want to explain a zero.
         return out;
+    }
+
+    /**
+     * Records why a whole batch produced nothing and returns an empty map.
+     *
+     * <p>Deliberately empty rather than one rejected row per candidate: the
+     * return value has always meant "verdicts the model actually gave", and
+     * callers already treat a missing skill as not supported. The reason lives in
+     * {@link #lastBatchReason()} so the calibration row can still say
+     * "HTTP 503 (chat)" instead of "0 rescued, no idea why".</p>
+     */
+    private Map<String, Verification> batchFailed(int candidates, String reason) {
+        lastBatchReason = reason;
+        log.debug("semantic: verification batch failed for {} candidates: {}", candidates, reason);
+        return Map.of();
     }
 
     /** A candidate plus the exact text the model was shown for it. */
@@ -181,22 +228,22 @@ public class SkillVerifier {
     static Verification judge(Prepared prepared, ParsedVerdict verdict) {
         String skill = prepared.candidate().skill();
         if (!verdict.supported) {
-            return Verification.rejected(skill);
+            return Verification.rejected(skill, REASON_NO_SUPPORT);
         }
         String evidence = verdict.evidence == null ? "" : verdict.evidence.trim();
         if (evidence.isEmpty()) {
-            return Verification.rejected(skill);
+            return Verification.rejected(skill, REASON_NO_EVIDENCE);
         }
         // The quote must really be in the text the model saw: a model that
         // paraphrases or invents evidence does not get to grant a skill.
         if (!containsIgnoreCase(prepared.shown(), evidence)) {
-            return Verification.rejected(skill);
+            return Verification.rejected(skill, REASON_QUOTE_NOT_FOUND);
         }
         String quote = quote(evidence);
         if (quote.isBlank()) {
-            return Verification.rejected(skill);
+            return Verification.rejected(skill, REASON_EMPTY_QUOTE);
         }
-        return new Verification(skill, true, quote, quote);
+        return new Verification(skill, true, quote, quote, null);
     }
 
     /**
@@ -388,6 +435,11 @@ public class SkillVerifier {
     /** Chat calls made since the JVM started. */
     public int chatCallCount() {
         return chatCalls.get();
+    }
+
+    /** Why the last verify() call produced nothing, or null. See {@link #lastBatchReason}. */
+    public String lastBatchReason() {
+        return lastBatchReason;
     }
 
     /** Cached decisions, for tests and diagnostics. */

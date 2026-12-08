@@ -66,6 +66,9 @@ public class AiService {
      * Batch embed calls that actually reached the provider. A cache hit does
      * not count, which is what makes this a useful quota number.
      */
+    /** Every chat attempt that reached a provider, including failed ones. */
+    private final java.util.concurrent.atomic.AtomicInteger providerChatCalls =
+            new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger providerEmbedCalls =
             new java.util.concurrent.atomic.AtomicInteger();
 
@@ -180,6 +183,7 @@ public class AiService {
 
     private Optional<String> tryGenerate(AiProvider provider, String systemPrompt, String userPrompt,
                                          double temperature, int maxTokens, int timeoutSeconds) {
+        providerChatCalls.incrementAndGet();
         try {
             return timeoutSeconds > 0
                     ? provider.generate(systemPrompt, userPrompt, temperature, maxTokens, timeoutSeconds)
@@ -191,6 +195,15 @@ public class AiService {
                     e.getClass().getSimpleName(), 0);
             return Optional.empty();
         }
+    }
+
+    /**
+     * Chat calls that reached a provider since JVM start, whichever one answered.
+     * Pair with a snapshot to count one sweep; unlike a verifier's own counter,
+     * this includes every application scored during the sweep as well.
+     */
+    public int chatCalls() {
+        return providerChatCalls.get();
     }
 
     /** Batch embed calls that reached the provider since JVM start. Cache hits excluded. */
@@ -221,6 +234,14 @@ public class AiService {
     public void resetFailures() {
         failures.clear(AiFailureRecorder.chatKey());
         failures.clear(AiFailureRecorder.embedKey());
+    }
+
+    /**
+     * The shared failure recorder. The verifier reads the chat reason through
+     * {@link #lastChatFailure()}; nothing else needs this.
+     */
+    AiFailureRecorder failureRecorder() {
+        return failures;
     }
 
     // ------------------------------------------------------------- embeddings

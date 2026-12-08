@@ -8,6 +8,7 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.List;
 import java.util.stream.Collectors;
@@ -53,6 +54,18 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Object>> handleUploadSize(org.springframework.web.multipart.MaxUploadSizeExceededException ex) {
         return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
                 .body(ApiResponse.error("File too large"));
+    }
+
+    /**
+     * A URL that matches nothing - the usual case is a browser asking for
+     * /favicon.ico. That is a normal 404, not a server fault: logging it at ERROR
+     * with a stack trace made every page load look like a failure.
+     */
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiResponse<Object>> handleNoResource(NoResourceFoundException ex) {
+        log.debug("no handler for {}", ex.getResourcePath());
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(ApiResponse.error("Not found"));
     }
 
     @ExceptionHandler(RuntimeException.class)

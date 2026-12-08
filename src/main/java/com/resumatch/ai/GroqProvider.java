@@ -37,6 +37,8 @@ public class GroqProvider implements AiProvider {
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10)).build();
     private final ObjectMapper json = new ObjectMapper();
+    /** Sleep hook: real in production, a no-op in tests so the suite stays fast. */
+    private final RetryPolicy.Sleeper sleeper;
 
     @Autowired
     public GroqProvider(
@@ -48,18 +50,26 @@ public class GroqProvider implements AiProvider {
         this.model = model;
         this.timeoutSeconds = Math.max(1, timeoutSeconds);
         this.chatUrl = baseUrl == null || baseUrl.isBlank() ? DEFAULT_CHAT_URL : baseUrl.trim();
+        this.sleeper = RetryPolicy.REAL_SLEEPER;
     }
 
-    private GroqProvider(String apiKey, String model, int timeoutSeconds, String chatUrl, boolean testMode) {
+    private GroqProvider(String apiKey, String model, int timeoutSeconds, String chatUrl,
+                         RetryPolicy.Sleeper sleeper) {
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.model = model;
         this.timeoutSeconds = Math.max(1, timeoutSeconds);
         this.chatUrl = chatUrl;
+        this.sleeper = sleeper == null ? RetryPolicy.REAL_SLEEPER : sleeper;
     }
 
     /** Test-only factory: lets unit tests point at a local mock server. */
     public static GroqProvider forTests(String apiKey, String model, int timeoutSeconds, String chatUrl) {
-        return new GroqProvider(apiKey, model, timeoutSeconds, chatUrl, true);
+        return new GroqProvider(apiKey, model, timeoutSeconds, chatUrl, RetryPolicy.REAL_SLEEPER);
+    }
+
+    /** Test factory that does not sleep between retries (see GeminiProvider). */
+    public static GroqProvider forTestsNoSleep(String apiKey, String model, int timeoutSeconds, String chatUrl) {
+        return new GroqProvider(apiKey, model, timeoutSeconds, chatUrl, millis -> { });
     }
 
     @Override
@@ -116,29 +126,73 @@ public class GroqProvider implements AiProvider {
                 .timeout(Duration.ofSeconds(timeoutSeconds))
                 .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
                 .build();
+
+        for (int attempt = 1; attempt <= RetryPolicy.MAX_ATTEMPTS; attempt++) {
+            try {
+                HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() / 100 != 2) {
+                    String detail = bodyError(resp.body());
+                    lastFailure = AiFailureRecorder.http(resp.statusCode(), detail);
+                    lastStatus = resp.statusCode();
+                    if (RetryPolicy.isRetryableStatus(resp.statusCode())
+                            && attempt < RetryPolicy.MAX_ATTEMPTS) {
+                        long retryAfter = RetryPolicy.parseRetryAfter(
+                                resp.headers().firstValue("Retry-After").orElse(null));
+                        long wait = RetryPolicy.delayMillis(attempt, retryAfter);
+                        log.warn("groq: chat failed (status={}, model={}, error={})",
+                                resp.statusCode(), model, detail);
+                        RetryPolicy.logRetry(log, "groq", "chat", attempt, wait,
+                                "HTTP " + resp.statusCode());
+                        if (!pause(wait)) {
+                            return Optional.empty();
+                        }
+                        continue;
+                    }
+                    log.warn("groq: chat failed (status={}, model={}, error={}) - gave up after {} attempt(s)",
+                            resp.statusCode(), model, detail, attempt);
+                    return Optional.empty();
+                }
+                JsonNode text = json.readTree(resp.body())
+                        .path("choices").path(0).path("message").path("content");
+                String out = text.isMissingNode() ? "" : text.asText("").trim();
+                if (out.isEmpty()) {
+                    log.warn("groq: chat returned no text (model={})", model);
+                    lastFailure = "empty response";
+                    lastStatus = resp.statusCode();
+                    return Optional.empty();
+                }
+                return Optional.of(out);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                noteException(e);
+                return Optional.empty();
+            } catch (Exception e) {
+                noteException(e);
+                if (RetryPolicy.isRetryableException(e) && attempt < RetryPolicy.MAX_ATTEMPTS) {
+                    log.warn("groq: chat call failed (model={}, error={})", model, shortError(e));
+                    long wait = RetryPolicy.delayMillis(attempt, -1L);
+                    RetryPolicy.logRetry(log, "groq", "chat", attempt, wait, e.getClass().getSimpleName());
+                    if (!pause(wait)) {
+                        return Optional.empty();
+                    }
+                    continue;
+                }
+                log.warn("groq: chat call failed (model={}, error={}) - gave up after {} attempt(s)",
+                        model, shortError(e), attempt);
+                return Optional.empty();
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** Sleep between attempts. Returns false when the thread was interrupted. */
+    private boolean pause(long waitMs) {
         try {
-            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() / 100 != 2) {
-                log.warn("groq: chat failed (status={}, model={}, error={})",
-                        resp.statusCode(), model, bodyError(resp.body()));
-                lastFailure = AiFailureRecorder.http(resp.statusCode(), bodyError(resp.body()));
-                lastStatus = resp.statusCode();
-                return Optional.empty();
-            }
-            JsonNode text = json.readTree(resp.body())
-                    .path("choices").path(0).path("message").path("content");
-            String out = text.isMissingNode() ? "" : text.asText("").trim();
-            if (out.isEmpty()) {
-                log.warn("groq: chat returned no text (model={})", model);
-                lastFailure = "empty response";
-                lastStatus = resp.statusCode();
-                return Optional.empty();
-            }
-            return Optional.of(out);
-        } catch (Exception e) {
-            log.warn("groq: chat call failed (model={}, error={})", model, shortError(e));
-            noteException(e);
-            return Optional.empty();
+            sleeper.sleep(waitMs);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 

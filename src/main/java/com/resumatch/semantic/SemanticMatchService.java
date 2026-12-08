@@ -239,6 +239,46 @@ public class SemanticMatchService {
         return scoreWithVectors(chunks, chunkVectors, skillName);
     }
 
+    /**
+     * Scores ONE query form - the active one - instead of all three.
+     *
+     * <p>Three forms meant three embeddings per skill and three times the quota;
+     * comparing the templates was a one-off experiment and, once the plain
+     * {@code "{skill}"} form won, there was nothing left to compare. Set
+     * {@code resumatch.semantic.calibration-compare-templates=true} to get all
+     * three back in the report.</p>
+     */
+    public SkillForms scoreActiveForm(List<String> chunks, List<double[]> chunkVectors, String skillName) {
+        if (chunks == null || chunks.isEmpty() || chunkVectors == null
+                || chunkVectors.isEmpty() || skillName == null || skillName.isBlank()) {
+            SkillForms empty = new SkillForms(skillName);
+            if (chunkVectors == null) {
+                empty.failed = true;
+            }
+            return empty;
+        }
+        String template = props.getSkillQueryTemplate();
+        String query = applyTemplate(template, skillName);
+        Optional<List<double[]>> embedded = ai.embedBatch(List.of(query));
+        if (embedded.isEmpty() || embedded.get().size() != 1) {
+            SkillForms failed = new SkillForms(skillName);
+            failed.failed = true;
+            return failed;
+        }
+        SkillForms out = new SkillForms(skillName);
+        Score score = scoreAgainstChunks(embedded.get().get(0), chunkVectors);
+        out.byForm.add(new SkillForm(
+                template,
+                query,
+                round4(score.best),
+                round4(score.mean),
+                round4(score.best - score.mean),
+                TextChunker.snippet(chunks.get(score.bestIndex)),
+                score.bestIndex,
+                score.best >= props.getCandidateThreshold()));
+        return out;
+    }
+
     /** Embeds the chunks once; the calibration endpoint reuses this across skills. */
     public List<double[]> embedChunks(List<String> chunks) {
         return embedAll(chunks);

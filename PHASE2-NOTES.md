@@ -34,14 +34,16 @@ Single source of truth: `semantic/SemanticProperties.java`, bound to
 | Constant | Field | Env | Default |
 |---|---|---|---|
 | `W` | `hybridWeight` | `SEMANTIC_HYBRID_WEIGHT` | 0.30 |
-| `FLOOR` | `floor` | `SEMANTIC_FLOOR` | 0.76 |
-| `CEIL` | `ceil` | `SEMANTIC_CEIL` | 0.87 |
+| `FLOOR` | `floor` | `SEMANTIC_FLOOR` | 0.77 |
+| `CEIL` | `ceil` | `SEMANTIC_CEIL` | 0.85 |
 | `DOC_TOP_K` | `docTopK` | `SEMANTIC_DOC_TOP_K` | 3 |
-| `CANDIDATE_THRESHOLD` | `candidateThreshold` | `SEMANTIC_CANDIDATE_THRESHOLD` | 0.76 |
+| `CANDIDATE_THRESHOLD` | `candidateThreshold` | `SEMANTIC_CANDIDATE_THRESHOLD` | 0.75 |
 | `MAX_CANDIDATES` | `maxCandidates` | `SEMANTIC_MAX_CANDIDATES` | 8 |
 | `VERIFY_TIMEOUT` | `verifyTimeoutSeconds` | `SEMANTIC_VERIFY_TIMEOUT_SECONDS` | 20 |
 | `VERIFY_CACHE` | `verifyCacheEntries` | `SEMANTIC_VERIFY_CACHE_ENTRIES` | 500 |
 | `RETRY_BASE_MS` | `retryBaseMs` | `SEMANTIC_RETRY_BASE_MS` | 2000 |
+| `CALIBRATION_CHAT_GAP_MS` | `calibrationChatGapMs` | `SEMANTIC_CALIBRATION_CHAT_GAP_MS` | 7000 |
+| `COMPARE_TEMPLATES` | `calibrationCompareTemplates` | `SEMANTIC_COMPARE_TEMPLATES` | false |
 | query form | `skillQueryTemplate` | `SEMANTIC_SKILL_QUERY_TEMPLATE` | `{skill}` |
 | `SEMANTIC_CREDIT` | `semanticCredit` | `SEMANTIC_CREDIT` | 0.60 |
 | `DOC_WEIGHT` | `docWeight` | `SEMANTIC_DOC_WEIGHT` | 0.40 |
@@ -83,8 +85,9 @@ boundary at 140 characters.
 
 **3. Document similarity was compressed.** FLOOR 0.55 meant an unrelated
 resume/job pair (raw 0.71) scaled to ~55 and the hybrid came out *higher* than
-the rule score. FLOOR moved to 0.70 / CEIL 0.86 at that point, and then to
-0.76 / 0.87 with top-K pooling (§2c). `HybridScoreService` also emits a DEBUG
+the rule score. FLOOR moved to 0.70 / CEIL 0.86 at that point, then to
+0.76 / 0.87 with top-K pooling (§2c), and to 0.77 / 0.85 once the third real
+run measured the bands (§2d). `HybridScoreService` also emits a DEBUG
 line when the hybrid beats the rule score by more than 15 points, which is the
 signature of this failure.
 
@@ -236,6 +239,77 @@ when cosine found something worth reading.
 
 ---
 
+## 2d. Hardening after a real run where Stage 2 rescued nothing
+
+The third real run produced a clean set of numbers and one hard failure. The
+numbers moved the thresholds; the failure was a transport problem, not a
+matching problem.
+
+**1. The verifier never succeeded - the chat API was being hammered.** The
+calibration sweep sent its Stage-2 verification calls in a burst: **about eight
+chat calls in two seconds**, answered with **HTTP 503 "high demand" eight times**
+and then one **429**. Nothing retried and nothing paced, so Stage 2 rescued
+**0 of 10** skills. The same prompts succeed a few seconds later, which is what
+makes this a transport story: a rate-limited free tier treated as if it were a
+matching failure. Two fixes, one per side:
+
+* **Retry with backoff in both chat providers** (`GeminiProvider`,
+  `GroqProvider`, and the Gemini embedding paths). 429, 500, 503 and
+  connect/read timeouts are retried up to **3 times**, waiting **2 s, 4 s,
+  8 s** plus 0-25% jitter; a provider's `Retry-After` is honoured verbatim but
+  capped at **15 s**. 400, 401 and 403 are **never** retried - they fail
+  identically forever and only burn the quota we are already out of. When the
+  retries run out, the existing fallback to the other provider still applies.
+  See `RetryPolicy`.
+* **Pacing in the calibration sweep.** Stage-2 chat calls are now spaced at
+  least `calibration-chat-gap-ms` apart (**7000 ms** by default, 0 in tests).
+  Only the sweep paces: production makes one verification call per application,
+  and overlapping applications are absorbed by the retry policy above rather
+  than by a sleep in a request the user is waiting on.
+
+**2. "0 of 10 rescued" now says why.** Every Stage-2 row that was a candidate
+and was not rescued carries a `verifyError`: `"HTTP 503 (chat)"` (transport),
+`"unusable JSON"` (the model answered, unparseably), `"quote not found in
+resume"` (the model invented its evidence), `"model said no"`, or
+`"no evidence quoted"`. `lastBatchReason()` covers the batch-level failures
+(no chat provider, no reply) where no row exists to carry a reason. Under the
+old code all of these collapsed into `rescued: false`.
+
+**3. Thresholds, from the measured distributions.** Top-K pooling on this run:
+
+| Measurement | Value |
+|---|---|
+| unrelated resume x job pairs, max over 32 pairs | **0.7677** |
+| genuine matches | **0.80-0.85** |
+| labelled-true paraphrases, minimum | **0.7562** |
+| labelled-false phrases, maximum | **0.7433** |
+
+That gives **FLOOR 0.77**, **CEIL 0.85** and **CANDIDATE_THRESHOLD 0.75** - the
+last one sits inside the 0.7433-0.7562 gap. All three remain PROVISIONAL; they
+are measured against one embedding model on one set of resumes.
+
+**4. The verifier is not optional, and a long resume proves it.** A 14-chunk
+resume reached **0.816** against an unrelated job - above every genuine match
+band in the table above. No single cosine can be trusted on a long resume, which
+is exactly why Stage 2 exists and why the document score is one input among
+several rather than a verdict. Keep `doc-top-k` at 3: it is the pooling that
+keeps this from being worse.
+
+**5. Query template comparison finished; the sweep got cheaper.** In the
+template test `"{skill}"` scored **16/16** labelled cases at threshold 0.75,
+`"Skills and experience: {skill}"` also scored **16/16** (at 0.81), and
+`"Experience with {skill}"` scored **15/16**. Plain `"{skill}"` stays: it is the
+cheapest and it ties on accuracy. Because the comparison is over,
+`calibration-compare-templates` now defaults to **false**, so the sweep scores
+the active template only - **3x fewer embedding calls**. Set it to `true` to get
+the three-way table back.
+
+**6. `/favicon.ico` is a 404, not a server error.** `NoResourceFoundException`
+is now handled quietly; the catch-all was logging a stack trace at ERROR for
+every browser page load, which made a healthy app look broken in the logs.
+
+---
+
 ## 3. Calibration procedure (needs a real `GEMINI_API_KEY`)
 
 The procedure below still works by hand; the endpoint above automates steps 2–3.
@@ -283,12 +357,15 @@ a machine with a key and replace them with the numbers it reports.
 |---|---|
 | No key / `AI_EMBEDDING_PROVIDER=none` | `available=false`, all semantic fields `null`, `totalScore = ruleScore` |
 | `SEMANTIC_ENABLED=false` | same, and **zero** provider calls attempted |
-| HTTP 429 / 5xx | one WARN `gemini: batch embed failed (status=429, model=...)`, rule fallback, no retry |
+| HTTP 429 / 500 / 503 on embed or chat | WARN per attempt, retried up to 3 times (2 s, 4 s, 8 s + jitter, `Retry-After` honoured, capped at 15 s); when retries run out, rule fallback |
+| HTTP 400 / 401 / 403 | no retry - fails on the first try with the reason recorded |
 | Embedding timeout (15 s) | one WARN `HttpTimeoutException`, rule fallback. Chat keeps its own 60 s timeout, so a slow job-description generation is not affected |
 | Response with wrong vector count / empty list | treated as failure, rule fallback |
 | Chat verification fails (no key, timeout, HTTP error, bad JSON) | **nothing rescued**, WARN with the reason (never the prompt), document score still returned |
 | Model returns `supported=true` with a quote not in the excerpt | rejected - a hallucinated quote grants nothing |
 | Calibration sweep hits a 429 | retried up to 3 tries with exponential backoff honouring `Retry-After`; then a real reason per case and the rest of the sweep aborts |
+| Stage 2 chat calls in a sweep | spaced at least `calibration-chat-gap-ms` (7000) apart; a burst drew eight 503s and a 429 on a real run |
+| A candidate not rescued | `verifyError` says why: `HTTP 503 (chat)`, `unusable JSON`, `quote not found in resume`, `model said no`, `no evidence quoted` |
 
 Verified in the acceptance run: 429 → application still saved with
 `totalScore == ruleScore`; a deliberately slow mock (70 s) → request returns after
@@ -344,4 +421,5 @@ The cache is per process and dies with it; vectors are never persisted to the DB
   scoring happens once per application.
 * Snippets are display-only. They are not fed to the rule engine, and they are
   trimmed to 140 chars so they cannot leak a whole paragraph into the UI.
-* No retry loops anywhere in the embedding path.
+* Retries are transport-level only (`RetryPolicy`); the scoring logic itself
+  never retries and never changes a decision based on how often it was retried.

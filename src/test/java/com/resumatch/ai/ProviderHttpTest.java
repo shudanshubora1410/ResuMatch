@@ -301,7 +301,9 @@ class ProviderHttpTest {
             exchange.getResponseBody().write(body);
             exchange.close();
         });
-        GeminiProvider gemini = GeminiProvider.forTestsWithTimeouts(
+        // No-sleep factory: the retry policy must be exercised, but a timeout test
+        // that sat through 2s + 4s of real backoff would be a 7-second test.
+        GeminiProvider gemini = GeminiProvider.forTestsNoSleep(
                 "k", "gemini-3.8-flash", "stalled", 30 /* chat */, 1 /* embed */,
                 base("/v1beta/models/"), 2048, "low");
 
@@ -310,7 +312,11 @@ class ProviderHttpTest {
         long ms = System.currentTimeMillis() - start;
 
         assertTrue(out.isEmpty(), "a stalled embedding call must fail, not hang");
-        assertTrue(ms < 3000, "embedding timeout must be the short one, took " + ms + "ms");
+        // Retries multiply the per-attempt timeout by up to MAX_ATTEMPTS, so the
+        // bound here is not 1 s any more. It is still far below one chat attempt
+        // (30 s), which is exactly what this test proves: embed uses ITS timeout.
+        assertTrue(ms < 3000L * RetryPolicy.MAX_ATTEMPTS,
+                "embedding timeout must be the short one, took " + ms + "ms");
     }
 
     @Test

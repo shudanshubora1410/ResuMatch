@@ -136,10 +136,10 @@ skillCoverage  = sum(weight * credit) / sum(weight) * 100    over ALL must + nic
 | Knob            | Env var                   | Default | Meaning |
 |-----------------|---------------------------|--------:|---------|
 | `W`             | `SEMANTIC_HYBRID_WEIGHT`  |  `0.30` | Weight of the semantic score in the final number |
-| `FLOOR`         | `SEMANTIC_FLOOR`          |  `0.76` | Top-K cosine mapped to 0 (PROVISIONAL) |
-| `CEIL`          | `SEMANTIC_CEIL`           |  `0.87` | Top-K cosine mapped to 100 (PROVISIONAL) |
+| `FLOOR`         | `SEMANTIC_FLOOR`          |  `0.77` | Top-K cosine mapped to 0 (PROVISIONAL) |
+| `CEIL`          | `SEMANTIC_CEIL`           |  `0.85` | Top-K cosine mapped to 100 (PROVISIONAL) |
 | `DOC_TOP_K`     | `SEMANTIC_DOC_TOP_K`      |  `3`    | Chunks pooled into the document similarity (PROVISIONAL) |
-| `CANDIDATE_THRESHOLD` | `SEMANTIC_CANDIDATE_THRESHOLD` | `0.76` | Best-chunk cosine that nominates a missing skill for verification (PROVISIONAL) |
+| `CANDIDATE_THRESHOLD` | `SEMANTIC_CANDIDATE_THRESHOLD` | `0.75` | Best-chunk cosine that nominates a missing skill for verification (PROVISIONAL) |
 | `MAX_CANDIDATES`| `SEMANTIC_MAX_CANDIDATES` |  `8` | Most skills sent to the chat model per application |
 | `VERIFY_TIMEOUT`| `SEMANTIC_VERIFY_TIMEOUT_SECONDS` | `20` | Timeout for the verification call, seconds |
 | query form      | `SEMANTIC_SKILL_QUERY_TEMPLATE` | `{skill}` | Text embedded per skill; alternatives below |
@@ -156,9 +156,11 @@ How it works: contact details, URLs and the name line are stripped, then the res
 
 Verification results are cached in a bounded LRU keyed by `SHA-256(skill + excerpt)`, so the what-if simulator and repeated scoring cost **zero** extra chat calls. If verification is impossible — no chat key, timeout, HTTP error, unparseable JSON — **nothing is rescued**, a WARN line records the reason (never the prompt text), and the document score is still returned. That direction of failure only costs a suggestion; the other direction would credit a skill the user does not have.
 
-**Fallback contract.** If embeddings are unavailable for any reason — no key, `AI_EMBEDDING_PROVIDER=none`, quota error, timeout, malformed response — `semanticAvailable` is `false`, the semantic fields are `null`, and `totalScore` is *exactly* the rule score. No retries: a single WARN line names the provider and status. `SEMANTIC_ENABLED=false` gives the same rule-only behaviour without even attempting a call.
+**Transient failures are retried, then the fallback applies.** HTTP 429, 500 and 503 and connect/read timeouts are retried up to three times — waiting 2 s, 4 s, 8 s plus 0–25% jitter, honouring a provider `Retry-After` capped at 15 s (`RetryPolicy`) — for chat and for embeddings alike. 400/401/403 are never retried: they fail identically forever. This exists because a real run's Stage 2 fired ~8 verification calls in two seconds, got 503 eight times and a 429, and rescued 0 of 10 skills; the same prompts succeed seconds later.
 
-**These defaults are PROVISIONAL.** They come from one real `gemini-embedding-001` run over 28 resume/job pairs with 20 labelled cases, not from a full sweep. Measured then: unrelated document cosines 0.746–0.789, related 0.79–0.88; skill paraphrase cosines 0.756–0.811 against unrelated 0.692–0.762; paraphrase margins 0.005–0.035. `FLOOR` 0.76, `CEIL` 0.87, `DOC_TOP_K` 3 and `CANDIDATE_THRESHOLD` 0.76 are placeholders until a run on *your* key and *your* resumes says otherwise. To replace them, run the calibration endpoint:
+**Fallback contract.** If embeddings are still unavailable after that — no key, `AI_EMBEDDING_PROVIDER=none`, quota exhausted, timeout, malformed response — `semanticAvailable` is `false`, the semantic fields are `null`, and `totalScore` is *exactly* the rule score. A WARN line names the provider and the status. `SEMANTIC_ENABLED=false` gives the same rule-only behaviour without even attempting a call.
+
+**These defaults are PROVISIONAL.** They come from real `gemini-embedding-001` runs, not from a full sweep. The latest run, with top-K pooling: unrelated resume×job pairs peaked at **0.7677** over 32 pairs, genuine matches measured **0.80–0.85**, labelled-true paraphrases bottomed out at **0.7562** and labelled-false phrases topped out at **0.7433**. Hence `FLOOR` 0.77, `CEIL` 0.85 and `CANDIDATE_THRESHOLD` 0.75 (inside that gap); `DOC_TOP_K` stays 3. They are placeholders until a run on *your* key and *your* resumes says otherwise. To replace them, run the calibration endpoint:
 
 ```bash
 SEMANTIC_CALIBRATION=true GEMINI_API_KEY=... java -jar target/resumatch.jar
@@ -172,9 +174,9 @@ It returns five things:
 * `unrelatedPairs[]` — the same resumes against eight built-in unrelated job ads (Registered Nurse, Truck Driver, Welder, Pastry Chef, Primary School Teacher, Accountant, Hairdresser, Veterinary Assistant). Without these FLOOR had no negative control, because every seeded job is a tech job.
 * `labelled[]` / `summary.retrievalPerTemplate` — 20 labelled cases and, per query form, the best accuracy a single cosine threshold can reach. Read the raw cases; the "best threshold" is usually a narrow optimum and is not a recommendation.
 * `summary.documentSimilarity` — related vs unrelated document cosines for both pooling methods (`min`/`median`/`max`), plus `suggestedFloor` (the unrelated 95th percentile) and `suggestedCeil` (the related 90th percentile).
-* `stage2` — the labelled cases run end to end through retrieval + verification, reported as TP/FP/FN/TN with precision and recall at the current `CANDIDATE_THRESHOLD`. Skipped with an explicit reason when there is no chat key.
+* `stage2` — the labelled cases run end to end through retrieval + verification, reported as TP/FP/FN/TN with precision and recall at the current `CANDIDATE_THRESHOLD`; every candidate that was not rescued carries a `verifyError` saying why (`HTTP 503 (chat)`, `unusable JSON`, `quote not found in resume`, `model said no`, `no evidence quoted`). Skipped with an explicit reason when there is no chat key.
 
-Batches are throttled, an HTTP 429 is retried up to three tries with exponential backoff honouring `Retry-After` (`SEMANTIC_RETRY_BASE_MS`, default 2000 ms), and any case that still fails reports the **real** reason (`HTTP 429 (embed): …`, `HttpTimeoutException: …`) instead of a bare `embed-failed`. `calls` reports `embeddingCalls`, `embedAttempts`, `chatCalls` and `retries` for the sweep, and `leakage` proves the embedding cache works (a second embed of the same probe text costs 0 upstream calls). Details in `PHASE2-NOTES.md`.
+Batches are throttled, an HTTP 429 is retried up to three tries with exponential backoff honouring `Retry-After` (`SEMANTIC_RETRY_BASE_MS`, default 2000 ms), Stage-2 chat calls are spaced `SEMANTIC_CALIBRATION_CHAT_GAP_MS` apart (default 7000 ms — a burst is what drew the 503s), and any case that still fails reports the **real** reason (`HTTP 429 (embed): …`, `HttpTimeoutException: …`) instead of a bare `embed-failed`. `calls` reports `embeddingCalls`, `embedAttempts`, `chatCalls` and `retries` for the sweep, and `leakage` proves the embedding cache works (a second embed of the same probe text costs 0 upstream calls). Details in `PHASE2-NOTES.md`.
 
 **Privacy.** Semantic scoring sends resume text and job text to the configured AI provider (Google Gemini by default). Nothing is stored at the provider beyond the request; vectors are not persisted — only the derived scores and short snippets are. Set `AI_EMBEDDING_PROVIDER=none` or `SEMANTIC_ENABLED=false` to keep resume text entirely local; scoring then falls back to the rule engine. The calibration endpoint is **off by default** (`SEMANTIC_CALIBRATION=false`) and is ADMIN-only when on: it embeds every resume it can see, so it should never be reachable in normal operation.
 
@@ -356,14 +358,16 @@ All configuration is externalised via environment variables. **No secrets in sou
 | `AI_EMBED_CACHE_ENTRIES`    | `2000`                   | Bounded LRU cache of embedding vectors (~12 MB at 768 dims) |
 | `SEMANTIC_ENABLED`          | `true`                   | Master switch for hybrid scoring           |
 | `SEMANTIC_HYBRID_WEIGHT`    | `0.30`                   | Semantic share of the final score          |
-| `SEMANTIC_FLOOR`            | `0.76`                   | Top-K cosine -> 0 (PROVISIONAL)            |
-| `SEMANTIC_CEIL`             | `0.87`                   | Top-K cosine -> 100 (PROVISIONAL)          |
+| `SEMANTIC_FLOOR`            | `0.77`                   | Top-K cosine -> 0 (PROVISIONAL)            |
+| `SEMANTIC_CEIL`             | `0.85`                   | Top-K cosine -> 100 (PROVISIONAL)          |
 | `SEMANTIC_DOC_TOP_K`        | `3`                      | Chunks pooled into document similarity     |
-| `SEMANTIC_CANDIDATE_THRESHOLD` | `0.76`                | Cosine that nominates a skill for verification (PROVISIONAL) |
+| `SEMANTIC_CANDIDATE_THRESHOLD` | `0.75`                | Cosine that nominates a skill for verification (PROVISIONAL) |
 | `SEMANTIC_MAX_CANDIDATES`   | `8`                      | Most skills verified per application       |
 | `SEMANTIC_VERIFY_TIMEOUT_SECONDS` | `20`               | Verification chat timeout                  |
 | `SEMANTIC_VERIFY_CACHE_ENTRIES` | `500`                | LRU of verification verdicts               |
 | `SEMANTIC_RETRY_BASE_MS`    | `2000`                   | First 429 backoff step in the calibration sweep |
+| `SEMANTIC_CALIBRATION_CHAT_GAP_MS` | `7000`            | Gap between Stage-2 chat calls in the sweep (0 = none) |
+| `SEMANTIC_COMPARE_TEMPLATES` | `false`                 | Score all three query templates in the sweep (3x the embedding calls) |
 | `SEMANTIC_SKILL_QUERY_TEMPLATE` | `{skill}`            | Text embedded per skill                    |
 | `SEMANTIC_CALIBRATION`      | `false`                  | Exposes the ADMIN calibration endpoint      |
 | `SEMANTIC_CREDIT`           | `0.60`                   | Coverage credit for a rescued skill        |
