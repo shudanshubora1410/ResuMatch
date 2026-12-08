@@ -54,6 +54,16 @@ public class AiController {
         status.put("embeddingProvider", ai.embeddingProviderName());
         status.put("embeddingConfigured", ai.isEmbeddingConfigured());
         status.put("fallbackEnabled", ai.isFallbackEnabled());
+        status.put("interactiveBudgetSeconds", ai.interactiveBudgetSeconds());
+        // Which providers we are currently leaving alone, and until when. A
+        // paused provider is skipped instantly, so this is the honest answer to
+        // "why did my score skip the AI?".
+        java.util.Map<String, Object> paused = ai.cooldownSnapshot();
+        status.put("pausedProviders", paused);
+        boolean anyPaused = !paused.isEmpty();
+        status.put("paused", anyPaused);
+        status.put("pausedUntil", anyPaused ? paused.values().iterator().next()
+                .toString() : null);
         return ApiResponse.ok("ok", status);
     }
 }

@@ -189,7 +189,9 @@ public class JdCheckService {
             parsed = parserService.parse(jdText, title, company);
         }
         if (parsed.title == null) {
-            parsed.title = ParsedJob.UNTITLED;
+            // Better a title the seeker recognises than "Untitled job" four times
+            // in a row: the first line of an advert is almost always its name.
+            parsed.title = titleFromText(jdText);
         }
 
         // A job description with no skill we recognise cannot be scored in any
@@ -230,6 +232,10 @@ public class JdCheckService {
         extracted.put("education", parsed.educationLevel);
         extracted.put("parseMethod", parsed.parseMethod);
         extracted.put("warnings", parsed.warnings);
+        // Whether an AI was even available for this run. The page uses it to tell
+        // "the AI was busy" apart from "there is no AI here", which are different
+        // things to say and lead to different next steps.
+        extracted.put("aiConfigured", parserService != null && parserService.aiInUse());
 
         // ---- 4. plain fields the page needs to draw the same panels ----
         // Same names the My Scores endpoint uses, so /js/score-view.js can be
@@ -337,5 +343,30 @@ public class JdCheckService {
 
     private static String blankToNull(String s) {
         return s == null || s.isBlank() ? null : s.trim();
+    }
+
+    /**
+     * The first non-empty line of the description, cleaned up and shortened.
+     *
+     * <p>Pasted adverts almost always start with the job title, so this is what
+     * the seeker would have typed anyway. Falls back to {@link ParsedJob#UNTITLED}
+     * only when the text has no usable line at all.</p>
+     */
+    static String titleFromText(String jdText) {
+        if (jdText == null) {
+            return ParsedJob.UNTITLED;
+        }
+        for (String raw : jdText.split("\\r?\\n")) {
+            String line = raw == null ? "" : raw.trim();
+            // Markdown hashes, bullets and stray separators are not titles.
+            line = line.replaceFirst("^[#>*\\-\\s]+", "").trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            return line.length() <= ParsedJob.TITLE_FROM_TEXT_MAX
+                    ? line
+                    : line.substring(0, ParsedJob.TITLE_FROM_TEXT_MAX).trim();
+        }
+        return ParsedJob.UNTITLED;
     }
 }

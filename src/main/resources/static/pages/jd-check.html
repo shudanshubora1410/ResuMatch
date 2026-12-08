@@ -29,7 +29,7 @@
         <p class="eyebrow">Check a job</p>
         <h1 style="margin:0">How would you score for this job?</h1>
         <p class="muted jc-sub">Paste any job description and see how your resume measures up.
-          Nothing is applied to and nothing is saved except the score you see.</p>
+          Nothing is applied to, and nothing is saved except your score.</p>
       </div>
     </div>
 
@@ -62,7 +62,7 @@
     <div class="jc-loading" id="jcLoading" hidden>
       <div class="ms-skeleton"></div>
       <div class="ms-skeleton"></div>
-      <p class="muted" style="margin: 12px 0 0;">Reading the job description…</p>
+      <p class="muted" style="margin: 12px 0 0;">Reading the job... this can take up to 20 seconds.</p>
     </div>
 
     <section class="jc-result" id="jcResult" hidden>
@@ -232,10 +232,25 @@
       bonus = (ex.bonusSkills || []).slice();
       renderChips();
 
-      const method = ex.parseMethod === 'ai'
-        ? 'Parsed by AI'
-        : ex.parseMethod === 'manual' ? 'Skills you edited' : 'Parsed by keyword rules';
-      $('jcMethod').textContent = method;
+      // Say what actually happened. "Parsed by keyword rules" is only honest
+      // when the AI was never going to be used; if it was configured and did not
+      // answer in time, the reader deserves to know the reading was weaker and
+      // that they can fix it in one step.
+      const methodEl = $('jcMethod');
+      if (ex.parseMethod === 'ai') {
+        methodEl.textContent = 'Parsed by AI';
+        methodEl.classList.remove('jc-method-busy');
+      } else if (ex.parseMethod === 'manual') {
+        methodEl.textContent = 'Skills you edited';
+        methodEl.classList.remove('jc-method-busy');
+      } else if (ex.aiConfigured) {
+        methodEl.textContent = 'The AI was busy, so we read this job with keyword rules. '
+          + 'Add any missing skill below and re-score.';
+        methodEl.classList.add('jc-method-busy');
+      } else {
+        methodEl.textContent = 'Parsed by keyword rules';
+        methodEl.classList.remove('jc-method-busy');
+      }
 
       const warnings = ex.warnings || [];
       $('jcWarnings').textContent = warnings.length ? warnings.join(' ') : '';

@@ -32,6 +32,20 @@ public interface AiProvider {
     }
 
     /**
+     * Chat completion that must finish inside a wall-clock deadline.
+     *
+     * <p>Providers that implement the deadline use it to cap every attempt at
+     * {@code min(timeoutSeconds, time left)} and to stop retrying once the wait
+     * plus an attempt would overrun. The default keeps working providers
+     * compiling: it ignores the budget and behaves like the timeout-only call,
+     * which is right for anything background-only.</p>
+     */
+    default Optional<String> generate(String systemPrompt, String userPrompt, double temperature,
+                                      int maxTokens, int timeoutSeconds, RetryPolicy.Budget budget) {
+        return generate(systemPrompt, userPrompt, temperature, maxTokens, timeoutSeconds);
+    }
+
+    /**
      * Ask the provider to write down <em>why</em> the last call of
      * {@code operation} ({@link AiFailureRecorder#chatKey()} or
      * {@link AiFailureRecorder#embedKey()}) failed, as an "HTTP 429: ..." or

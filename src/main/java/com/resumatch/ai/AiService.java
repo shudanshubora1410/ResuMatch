@@ -47,6 +47,8 @@ public class AiService {
     private final String chatProviderName;
     private final String embeddingProviderName;
     private final boolean fallbackEnabled;
+    /** Wall-clock ceiling for one user-facing call; 0 or less would be nonsense. */
+    private final long interactiveBudgetSeconds;
 
     /**
      * SHA-256(text) -> embedding vector. Bounded LRU (access-ordered map): once
@@ -61,6 +63,19 @@ public class AiService {
 
     /** Best-effort record of why the last chat/embed call failed. Diagnostics only. */
     private final AiFailureRecorder failures = new AiFailureRecorder();
+
+    /**
+     * Providers that recently told us not to bother (403/401) or failed their
+     * whole retry schedule. Skipped instantly while paused; see
+     * {@link ProviderCooldown}.
+     */
+    private final ProviderCooldown cooldown = new ProviderCooldown();
+
+    /** Default wall-clock ceiling for one user-facing chat call. */
+    public static final long DEFAULT_INTERACTIVE_BUDGET_SECONDS = 20L;
+
+    /** Why the last chat call produced nothing, when the reason is ours not the provider's. */
+    private volatile String lastBudgetedFailure;
 
     /**
      * Batch embed calls that actually reached the provider. A cache hit does
@@ -78,15 +93,18 @@ public class AiService {
                      @Value("${resumatch.ai.embedding-provider:gemini}") String embeddingProvider,
                      @Value("${resumatch.ai.fallback-enabled:true}") boolean fallbackEnabled,
                      @Value("${resumatch.ai.embed-cache-entries:" + DEFAULT_EMBED_CACHE_ENTRIES + "}")
-                     int embedCacheEntries) {
-        this(discoveredProviders, chatProvider, embeddingProvider, fallbackEnabled, embedCacheEntries, true);
+                     int embedCacheEntries,
+                     @Value("${resumatch.ai.interactive-budget-seconds:" + DEFAULT_INTERACTIVE_BUDGET_SECONDS + "}")
+                     long interactiveBudgetSeconds) {
+        this(discoveredProviders, chatProvider, embeddingProvider, fallbackEnabled, embedCacheEntries,
+                true, interactiveBudgetSeconds);
     }
 
     /** Test/preview hook: same wiring with the default cache size. */
     public AiService(List<AiProvider> discoveredProviders, String chatProvider, String embeddingProvider,
                      boolean fallbackEnabled) {
         this(discoveredProviders, chatProvider, embeddingProvider, fallbackEnabled,
-                DEFAULT_EMBED_CACHE_ENTRIES, true);
+                DEFAULT_EMBED_CACHE_ENTRIES, true, DEFAULT_INTERACTIVE_BUDGET_SECONDS);
     }
 
     /**
@@ -98,11 +116,21 @@ public class AiService {
                                      String embeddingProvider, boolean fallbackEnabled,
                                      int embedCacheEntries) {
         return new AiService(discoveredProviders, chatProvider, embeddingProvider, fallbackEnabled,
-                embedCacheEntries, true);
+                embedCacheEntries, true, DEFAULT_INTERACTIVE_BUDGET_SECONDS);
+    }
+
+    /** Test hook with an explicit interactive budget. */
+    public static AiService forTests(List<AiProvider> discoveredProviders, String chatProvider,
+                                     String embeddingProvider, boolean fallbackEnabled,
+                                     int embedCacheEntries, long interactiveBudgetSeconds) {
+        return new AiService(discoveredProviders, chatProvider, embeddingProvider, fallbackEnabled,
+                embedCacheEntries, true, interactiveBudgetSeconds);
     }
 
     private AiService(List<AiProvider> discoveredProviders, String chatProvider, String embeddingProvider,
-                      boolean fallbackEnabled, int embedCacheEntries, boolean markerIgnoredForOverloads) {
+                      boolean fallbackEnabled, int embedCacheEntries, boolean markerIgnoredForOverloads,
+                      long interactiveBudgetSeconds) {
+        this.interactiveBudgetSeconds = Math.max(1L, interactiveBudgetSeconds);
         for (AiProvider provider : discoveredProviders) {
             providers.put(provider.name(), provider);
         }
@@ -179,6 +207,210 @@ public class AiService {
             log.warn("ai: fallback chat provider '{}' returned nothing", candidate.name());
         }
         return Optional.empty();
+    }
+
+    // ------------------------------------------------------- user-facing path
+
+    /**
+     * Chat for something a human is waiting on, inside a wall-clock deadline.
+     *
+     * <p>Everything the old path did is unchanged - same providers, same order,
+     * same fallback - except that every step is measured against a deadline that
+     * covers all of it: every attempt, every backoff wait, and the fallback
+     * provider. A provider's own retry loop receives {@code min(normalTimeout,
+     * timeLeft)} and is told where the budget ends, so it cannot spend more than
+     * it was given.</p>
+     *
+     * <p>When the budget runs out the answer is "no reply" with a reason the page
+     * can show, and the caller's deterministic fallback runs. That is the whole
+     * point: a user must never watch a spinner for three minutes so that a
+     * keyword parser can answer the question the AI was going to answer.</p>
+     */
+    public Optional<String> generateInteractive(String systemPrompt, String userPrompt,
+                                                double temperature, int maxTokens) {
+        return generateInteractive(systemPrompt, userPrompt, temperature, maxTokens,
+                (int) Math.max(1L, interactiveBudgetSeconds));
+    }
+
+    /**
+     * As above, but the caller keeps its own normal per-call timeout, which is
+     * only cut down when the deadline is genuinely closer than that. A verifier
+     * that wants 20 s still asks for 20 s; it just cannot have 20 s when only 8
+     * remain.
+     */
+    public Optional<String> generateInteractive(String systemPrompt, String userPrompt,
+                                                double temperature, int maxTokens,
+                                                int normalTimeoutSeconds) {
+        TimeBudget budget = TimeBudget.ofSeconds(interactiveBudgetSeconds);
+        return generateWithin(systemPrompt, userPrompt, temperature, maxTokens, budget,
+                normalTimeoutSeconds);
+    }
+
+    public Optional<String> generateWithin(String systemPrompt, String userPrompt,
+                                           double temperature, int maxTokens, TimeBudget budget) {
+        return generateWithin(systemPrompt, userPrompt, temperature, maxTokens, budget,
+                (int) Math.max(1L, interactiveBudgetSeconds));
+    }
+
+    /** As above with a caller-supplied deadline, e.g. one shared with a sibling call. */
+    public Optional<String> generateWithin(String systemPrompt, String userPrompt,
+                                           double temperature, int maxTokens, TimeBudget budget,
+                                           int normalTimeoutSeconds) {
+        lastBudgetedFailure = null;
+        if (budget == null) {
+            budget = TimeBudget.unlimited();
+        }
+        if (NONE.equals(chatProviderName)) {
+            lastBudgetedFailure = "AI is switched off";
+            return Optional.empty();
+        }
+
+        AiProvider primary = providers.get(chatProviderName);
+        boolean triedSomething = false;
+
+        if (primary != null && primary.isConfigured()) {
+            if (cooldown.isPaused(primary.name())) {
+                log.info("ai: {} is paused ({}), skipping it", primary.name(),
+                        cooldown.pausedReason(primary.name()));
+                lastBudgetedFailure = "AI busy, time budget used";
+            } else {
+                triedSomething = true;
+                Optional<String> out = tryGenerateBudgeted(primary, systemPrompt, userPrompt,
+                        temperature, maxTokens, budget, normalTimeoutSeconds);
+                if (out.isPresent()) {
+                    cooldown.recordSuccess(primary.name());
+                    return out;
+                }
+                log.warn("ai: primary chat provider '{}' returned nothing inside the budget", primary.name());
+                primary.reportFailure(failures, AiFailureRecorder.chatKey());
+                // Order matters: a 401/403 must set the long pause, and the short
+                // "failed after its retries" pause must not overwrite it.
+                if (!recordStatusFromLastFailure(primary)) {
+                    cooldown.recordFailure(primary.name());
+                }
+            }
+        } else if (primary == null) {
+            log.warn("ai: chat provider '{}' is not configured", chatProviderName);
+        }
+
+        if (!fallbackEnabled || !budget.allowsAttempt(1000L)) {
+            // Nothing left to give the fallback. Say so rather than start a call
+            // that can only time out while the user waits.
+            if (budget.isExpired() || budget.remainingMillis() < 1000L) {
+                lastBudgetedFailure = "AI busy, time budget used";
+                log.warn("ai: {} - not starting the fallback provider", lastBudgetedFailure);
+            } else if (!triedSomething && lastBudgetedFailure == null) {
+                lastBudgetedFailure = "AI is not configured";
+            }
+            return Optional.empty();
+        }
+
+        for (AiProvider candidate : providers.values()) {
+            if (candidate == primary || !candidate.isConfigured()) {
+                continue;
+            }
+            if (cooldown.isPaused(candidate.name())) {
+                log.info("ai: {} is paused ({}), skipping the fallback", candidate.name(),
+                        cooldown.pausedReason(candidate.name()));
+                continue;
+            }
+            if (!budget.allowsAttempt(1000L)) {
+                lastBudgetedFailure = "AI busy, time budget used";
+                log.warn("ai: {} before fallback '{}'", lastBudgetedFailure, candidate.name());
+                break;
+            }
+            triedSomething = true;
+            log.info("ai: falling back to chat provider '{}'", candidate.name());
+            Optional<String> out = tryGenerateBudgeted(candidate, systemPrompt, userPrompt,
+                    temperature, maxTokens, budget, normalTimeoutSeconds);
+            if (out.isPresent()) {
+                cooldown.recordSuccess(candidate.name());
+                return out;
+            }
+            log.warn("ai: fallback chat provider '{}' returned nothing", candidate.name());
+            if (!recordStatusFromLastFailure(candidate)) {
+                cooldown.recordFailure(candidate.name());
+            }
+        }
+
+        if (lastBudgetedFailure == null) {
+            lastBudgetedFailure = budget.isExpired()
+                    ? "AI busy, time budget used"
+                    : (triedSomething ? "AI did not answer" : "AI is not configured");
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * One provider, inside the deadline. Every attempt is capped at the time
+     * left; a retry is only started when the wait plus the attempt still fits.
+     */
+    private Optional<String> tryGenerateBudgeted(AiProvider provider, String systemPrompt,
+                                                 String userPrompt, double temperature,
+                                                 int maxTokens, TimeBudget budget,
+                                                 int normalTimeoutSeconds) {
+        // The caller's own preference, cut down to what the deadline allows.
+        int attemptSeconds = budget.attemptTimeoutSeconds(
+                normalTimeoutSeconds, MIN_INTERACTIVE_ATTEMPT_SECONDS);
+        // Providers get a per-call timeout and a RetryPolicy account that knows
+        // where the wall is, so their internal retries stop at the same place.
+        providerChatCalls.incrementAndGet();
+        try {
+            Optional<String> out = provider.generate(systemPrompt, userPrompt, temperature, maxTokens,
+                    attemptSeconds, new RetryPolicy.Budget() {
+                        @Override
+                        public long remainingMillis() {
+                            return budget.remainingMillis();
+                        }
+
+                        @Override
+                        public boolean allowsAttempt(long attemptMillis) {
+                            return budget.allowsAttempt(attemptMillis);
+                        }
+                    });
+            if (out.isPresent()) {
+                return out;
+            }
+            // Handled by the caller, which knows whether this was the primary or
+            // a fallback and can apply the right pause.
+            return Optional.empty();
+        } catch (RuntimeException e) {
+            log.warn("ai: provider '{}' threw {} - treating as failure",
+                    provider.name(), e.getClass().getSimpleName());
+            failures.record(AiFailureRecorder.chatKey(), e.getClass().getSimpleName(), 0);
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * A 401/403 in the provider's last failure means stop calling it for the long
+     * pause. Returns true when that is what happened, so the caller does not
+     * stack the shorter failure pause on top.
+     */
+    private boolean recordStatusFromLastFailure(AiProvider provider) {
+        AiFailureRecorder.Failure f = failures.last(AiFailureRecorder.chatKey());
+        if (f != null && (f.status() == 401 || f.status() == 403)) {
+            cooldown.recordStatus(provider.name(), f.status());
+            return true;
+        }
+        return false;
+    }
+
+    /** Shortest attempt worth starting; below this a timeout is guaranteed. */
+    static final int MIN_INTERACTIVE_ATTEMPT_SECONDS = 2;
+
+    /** Why the last interactive call produced nothing. Null when it succeeded. */
+    public String lastInteractiveFailure() {
+        return lastBudgetedFailure;
+    }
+
+    public long interactiveBudgetSeconds() {
+        return interactiveBudgetSeconds;
+    }
+
+    /** Provider pause state, for GET /api/ai/status. */
+    public java.util.Map<String, Object> cooldownSnapshot() {
+        return cooldown.snapshot();
     }
 
     private Optional<String> tryGenerate(AiProvider provider, String systemPrompt, String userPrompt,

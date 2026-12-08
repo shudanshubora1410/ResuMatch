@@ -206,9 +206,23 @@ public class GeminiProvider implements AiProvider {
     @Override
     public Optional<String> generate(String systemPrompt, String userPrompt, double temperature,
                                      int maxTokens, int timeoutSeconds) {
+        return generate(systemPrompt, userPrompt, temperature, maxTokens, timeoutSeconds,
+                RetryPolicy.Budget.unlimited());
+    }
+
+    /**
+     * The same call, inside a wall-clock deadline. Every attempt gets
+     * {@code min(timeoutSeconds, time left)}, and a retry is only started when
+     * its wait plus an attempt still fit. With an unlimited budget this behaves
+     * exactly like the timeout-only call, which is what background work uses.
+     */
+    @Override
+    public Optional<String> generate(String systemPrompt, String userPrompt, double temperature,
+                                     int maxTokens, int timeoutSeconds, RetryPolicy.Budget budget) {
         if (!isConfigured()) {
             return Optional.empty();
         }
+        RetryPolicy.Budget wall = budget == null ? RetryPolicy.Budget.unlimited() : budget;
         // Never exceed the configured cap; callers may ask for less.
         int effectiveMax = maxTokens > 0 ? Math.min(maxTokens, maxOutputTokens) : maxOutputTokens;
 
@@ -245,8 +259,13 @@ public class GeminiProvider implements AiProvider {
         // with backoff. Without this, one busy minute silently loses every
         // candidate skill the verifier was asked about.
         for (int attempt = 1; attempt <= RetryPolicy.MAX_ATTEMPTS; attempt++) {
+            if (attempt > 1 && !wall.allowsAttempt(1L)) {
+                log.warn("gemini: chat giving up - time budget spent before attempt {}", attempt);
+                return Optional.empty();
+            }
+            int thisTimeout = wall.attemptTimeoutSeconds(Math.max(1, timeoutSeconds), 1);
             try {
-                HttpResponse<String> resp = http.send(request(uri, payload, Math.max(1, timeoutSeconds)),
+                HttpResponse<String> resp = http.send(request(uri, payload, thisTimeout),
                         HttpResponse.BodyHandlers.ofString());
                 if (resp.statusCode() / 100 != 2) {
                     String detail = bodyError(resp.body());
@@ -259,6 +278,11 @@ public class GeminiProvider implements AiProvider {
                         long wait = RetryPolicy.delayMillis(attempt, retryAfter);
                         log.warn("gemini: chat failed (status={}, model={}, error={})",
                                 resp.statusCode(), chatModel, detail);
+                        if (!wall.allows(wait, 1000L)) {
+                            log.warn("gemini: chat retry {} would pass the time budget (wait {} ms, {} ms left)",
+                                    attempt, wait, wall.remainingMillis());
+                            return Optional.empty();
+                        }
                         if (!sleepBeforeRetry("chat", attempt, wait, "HTTP " + resp.statusCode())) {
                             return Optional.empty();
                         }
@@ -295,6 +319,11 @@ public class GeminiProvider implements AiProvider {
                 if (RetryPolicy.isRetryableException(e) && attempt < RetryPolicy.MAX_ATTEMPTS) {
                     log.warn("gemini: chat call failed (model={}, error={})", chatModel, shortError(e));
                     long wait = RetryPolicy.delayMillis(attempt, -1L);
+                    if (!wall.allows(wait, 1000L)) {
+                        log.warn("gemini: chat retry {} would pass the time budget (wait {} ms, {} ms left)",
+                                attempt, wait, wall.remainingMillis());
+                        return Optional.empty();
+                    }
                     if (!sleepBeforeRetry("chat", attempt, wait, e.getClass().getSimpleName())) {
                         return Optional.empty();
                     }

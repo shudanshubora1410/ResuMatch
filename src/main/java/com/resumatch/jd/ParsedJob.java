@@ -52,6 +52,8 @@ public class ParsedJob {
 
     /** Placeholder title when the seeker pasted a JD with no title anywhere. */
     public static final String UNTITLED = "Untitled job";
+    /** Longest title we take from the description itself. */
+    public static final int TITLE_FROM_TEXT_MAX = 60;
 
     /**
      * Clamps both lists and the years value to what the scoring layer can trust.

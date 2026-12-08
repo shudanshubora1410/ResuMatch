@@ -210,6 +210,18 @@
       input.addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
     }
 
+    /**
+     * One plain line when the AI part of a score did not run. No jargon: the
+     * reader only needs to know the number leaned on keywords instead.
+     */
+    function aiPartNote(r) {
+      if (!r) return '';
+      const available = r.semanticAvailable != null ? r.semanticAvailable : r.aiAvailable;
+      if (available !== false) return '';
+      return '<p class="ms-note">The AI was busy, so this number uses keywords only. '
+        + 'It may be a little lower than usual.</p>';
+    }
+
     function renderSimResult(r, skill) {
       const now = Math.round(Number(r.baselineTotal != null ? r.baselineTotal : r.total) || 0);
       const then = Math.round(Number(r.total) || 0);
@@ -226,7 +238,7 @@
             <span class="ms-sim-then">With ${escapeHtml(skill)} <b>${then}</b></span>
             <span class="ms-sim-delta">(${sign}${Math.abs(delta)})</span>
           </div>
-          ${!r.semanticAvailable ? '<p class="ms-note">AI check unavailable, score uses keywords only.</p>' : ''}
+          ${aiPartNote(r)}
         </div>`;
     }
 
@@ -272,12 +284,14 @@
         const total = ids.length;
         let ok = 0;
         const failed = [];
+        let keywordOnly = 0;
         for (let i = 0; i < ids.length; i++) {
           prog.textContent = `Refreshing ${i + 1} of ${total}…`;
           try {
             const r = (await api.post(
               `/api/seeker/company-scores/refresh?applicationId=${ids[i]}`, {})).data;
             ok += (r && r.refreshed) || 0;
+            if (r && r.semanticAvailable === false) keywordOnly += 1;
             if (r && r.failed && r.failed.length) failed.push(...r.failed);
           } catch (_) {
             // Keep going: one bad job must not abandon the rest.
@@ -287,6 +301,11 @@
         prog.textContent = '';
         if (failed.length) {
           toast(`Refreshed ${ok} of ${total}; ${failed.length} kept their previous score.`, 'err');
+        } else if (keywordOnly > 0) {
+          // Plain words, one line: the number is real, the AI part just did not
+          // run. An admin can see why on /api/ai/status.
+          toast(`Refreshed ${ok} of ${total}. The AI was busy for ${keywordOnly} of them, `
+            + 'so those scores use keywords only.', 'ok');
         } else {
           toast(`Refreshed ${ok} of ${total} scores.`, 'ok');
         }

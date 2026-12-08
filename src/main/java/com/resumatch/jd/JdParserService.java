@@ -51,7 +51,11 @@ public class JdParserService {
         if (preferRules || !aiParser.isAvailable()) {
             parsed = ruleParser.parse(jdText, title, company);
         } else {
-            parsed = aiParser.parse(jdText, title, company);
+            // Keyword parse FIRST, because it is instant and always works. If the
+            // AI then runs out of its time budget there is already a finished
+            // answer to return, so the wait never ends in nothing.
+            ParsedJob ruled = ruleParser.parse(jdText, title, company);
+            parsed = aiParser.parse(jdText, title, company, ruled);
         }
         cache.put(jdText, title, company, parsed);
         return parsed;

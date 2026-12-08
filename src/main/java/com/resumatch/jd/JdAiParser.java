@@ -75,35 +75,50 @@ public class JdAiParser {
         if (!isAvailable()) {
             return ruleParser.parse(jdText, title, company);
         }
+        return parse(jdText, title, company, ruleParser.parse(jdText, title, company));
+    }
+
+    /**
+     * The preferred entry point: the caller has already produced the keyword
+     * result, so an AI failure costs nothing but the wait, and the fallback is
+     * finished before the first network call goes out.
+     *
+     * @param ruled the rule-parser result for the same text, never null
+     */
+    public ParsedJob parse(String jdText, String title, String company, ParsedJob ruled) {
+        if (!isAvailable()) {
+            return ruled;
+        }
         String reply;
         try {
-            Optional<String> r = ai.generate(systemPrompt(), userPrompt(jdText, title, company),
+            Optional<String> r = ai.generateInteractive(systemPrompt(), userPrompt(jdText, title, company),
                     TEMPERATURE, MAX_TOKENS);
             if (r.isEmpty()) {
-                log.warn("jd: AI parse returned no reply ({}), falling back to rules",
-                        ai.lastChatFailure() == null ? "unknown" : ai.lastChatFailure());
-                return ruleParser.parse(jdText, title, company);
+                // Say why, in the words the page shows. "AI busy" and "AI broken"
+                // both fall back, but only the second is worth retrying later.
+                String why = ai.lastInteractiveFailure();
+                log.warn("jd: AI parse returned no reply ({}), using the keyword result",
+                        why == null ? "unknown" : why);
+                return ruled;
             }
             reply = r.get();
         } catch (RuntimeException e) {
             // AiService should not throw, but a parse must never fail a request.
-            log.warn("jd: AI parse failed ({}) - falling back to rules",
+            log.warn("jd: AI parse failed ({}) - using the keyword result",
                     e.getClass().getSimpleName());
-            return ruleParser.parse(jdText, title, company);
+            return ruled;
         }
 
         ParsedJob ai_ = fromJson(reply, jdText, title, company);
         if (ai_ == null) {
-            log.warn("jd: AI parse reply was not usable JSON - falling back to rules");
-            return ruleParser.parse(jdText, title, company);
+            log.warn("jd: AI parse reply was not usable JSON - using the keyword result");
+            return ruled;
         }
         // The AI result is only accepted when it produced something scoreable;
         // an empty parse is more likely a refusal than a JD with no skills.
         if (ai_.requiredSkills.isEmpty() && ai_.bonusSkills.isEmpty()) {
-            ParsedJob ruled = ruleParser.parse(jdText, title, company);
             if (!ruled.requiredSkills.isEmpty() || !ruled.bonusSkills.isEmpty()) {
                 ruled.warnings.add("The AI did not read any skills here, so the keyword rules were used.");
-                return ruled;
             }
             return ruled;
         }

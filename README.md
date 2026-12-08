@@ -206,6 +206,24 @@ Most scoring products make you apply before they tell you anything. That is back
 
 **Fixing what the parser got wrong.** Below the result are chips: every skill it read, split into Required and Bonus, each with a small ×. Remove the ones that are wrong, type the ones it missed, press Re-score. The re-score call sends the corrected lists and skips parsing entirely — no second AI call, no rate-limit hit, and the answer comes back instantly. The row is labelled "Skills you edited" so you always know where the list came from.
 
+### Why user-facing AI calls have a time budget
+
+A real request once took about three and a half minutes. Gemini answered 503 and then timed out on each of four attempts, each attempt allowed its full 60 seconds, then Groq answered 403, and only then did the keyword parser run and produce an answer. Nothing was broken — every step was doing exactly what it was configured to do. The configuration just had no concept of a person waiting at the other end.
+
+So there is now a wall-clock deadline for every AI call someone is looking at: the JD check, the what-if simulator, a score refresh, and apply-time scoring. The deadline covers *everything* — every attempt, every backoff wait, and the fallback provider. Each attempt gets `min(normal timeout, time left)`, a retry is never started when its wait plus an attempt would overrun, and if the primary provider eats the whole budget the fallback is skipped rather than started just to time out too. When the budget is gone the answer is "no reply" with a reason, and the page falls back to something it can show now.
+
+The Check-a-job page goes one step further: it computes the keyword parse *first*, instantly, and only then asks the AI inside the budget. So when the AI runs out of time there is already a finished answer to hand back — the wait never ends in nothing. Background and calibration work is deliberately untouched and keeps the long timeouts, because nobody is watching a spinner there.
+
+Alongside it sits a small cool-down. A provider that answers 401 or 403 is paused for five minutes: a bad key does not fix itself, and re-asking it on every click just turns one broken provider into a slow page for everyone. A provider that fails its whole retry schedule is paused for sixty seconds — long enough to stop the pile-up, short enough that a blip does not remove it for the session. A paused provider is skipped instantly, counts as "no reply", and clears on any success. `GET /api/ai/status` shows exactly which providers are paused and until when.
+
+**Q: Why a budget instead of just lowering the timeout?**
+
+Because a timeout applies to one HTTP request, and the delay was never in one request. Four attempts of 60 seconds, plus the waits between them, plus a second provider, adds up to minutes even though every individual timeout is "reasonable". A budget is a promise about the whole call, which is the thing the user experiences. Lowering the timeout alone would also break the slow-but-working background case, where a 90-second generation is perfectly fine because nobody is watching.
+
+**Q: What does the user actually lose when the budget runs out?**
+
+Speed, not correctness. The keyword parser has already run, so they get a real score from their real resume against the skills the job actually names — the same engine, the same formula, just a shorter skill list than the AI would have produced. The page says so in plain words and offers the chip editor, so anything the keywords missed is one click from being fixed. What they never get is a spinner with no end, or a score silently computed from an empty skill list.
+
 ### Known limitations
 
 - **The rule parser only knows the project's skill dictionary.** That dictionary covers software, data and a few adjacent trades; it is not a general ontology. A posting full of skills it has never heard of — nursing, welding, pastoral care — will yield a short list or no list at all. When the list is empty the page does not pretend: it says "We could not find any skills we recognise in this job description", opens the chip editor, and asks you to type the ones that matter. That is deliberately a dead end with a door in it, not a score.
@@ -391,7 +409,8 @@ All configuration is externalised via environment variables. **No secrets in sou
 | `AI_EMBEDDING_PROVIDER`     | `gemini`                 | `gemini` \| `none` — `none` disables semantic scoring |
 | `GEMINI_EMBED_MODEL`        | `gemini-embedding-001`   | Embedding model                            |
 | `GEMINI_EMBED_DIMENSIONS`   | `768`                    | `outputDimensionality` sent with every embedding request |
-| `AI_TIMEOUT_SECONDS`        | `60`                     | Chat request timeout                       |
+| `AI_TIMEOUT_SECONDS`        | `60`                     | Per-attempt chat timeout for background work |
+| `AI_INTERACTIVE_BUDGET_SECONDS` | `20`                 | Wall-clock ceiling for a user-facing AI call, retries and fallback included |
 | `AI_EMBEDDING_TIMEOUT_SECONDS` | `15`                  | Embedding request timeout (short on purpose: a hung embed must not stall an apply) |
 | `AI_EMBED_CACHE_ENTRIES`    | `2000`                   | Bounded LRU cache of embedding vectors (~12 MB at 768 dims) |
 | `SEMANTIC_ENABLED`          | `true`                   | Master switch for hybrid scoring           |

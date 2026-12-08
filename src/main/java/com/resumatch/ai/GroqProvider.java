@@ -102,9 +102,24 @@ public class GroqProvider implements AiProvider {
 
     @Override
     public Optional<String> generate(String systemPrompt, String userPrompt, double temperature, int maxTokens) {
+        return generate(systemPrompt, userPrompt, temperature, maxTokens, timeoutSeconds);
+    }
+
+    @Override
+    public Optional<String> generate(String systemPrompt, String userPrompt, double temperature,
+                                     int maxTokens, int timeoutSeconds) {
+        return generate(systemPrompt, userPrompt, temperature, maxTokens, timeoutSeconds,
+                RetryPolicy.Budget.unlimited());
+    }
+
+    /** Inside a wall-clock deadline; see {@link GeminiProvider} for the same contract. */
+    @Override
+    public Optional<String> generate(String systemPrompt, String userPrompt, double temperature,
+                                     int maxTokens, int timeoutSeconds, RetryPolicy.Budget budget) {
         if (!isConfigured()) {
             return Optional.empty();
         }
+        RetryPolicy.Budget wall = budget == null ? RetryPolicy.Budget.unlimited() : budget;
         String payload;
         try {
             payload = json.writeValueAsString(Map.of(
@@ -120,14 +135,21 @@ public class GroqProvider implements AiProvider {
             return Optional.empty();
         }
 
-        HttpRequest req = HttpRequest.newBuilder(URI.create(chatUrl))
-                .header("Content-Type", "application/json")
-                .header("Authorization", "Bearer " + apiKey)
-                .timeout(Duration.ofSeconds(timeoutSeconds))
-                .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
-                .build();
-
         for (int attempt = 1; attempt <= RetryPolicy.MAX_ATTEMPTS; attempt++) {
+            if (attempt > 1 && !wall.allowsAttempt(1L)) {
+                log.warn("groq: chat giving up - time budget spent before attempt {}", attempt);
+                return Optional.empty();
+            }
+            // The request is rebuilt each time so the timeout can shrink as the
+            // deadline approaches; a deadline that cannot be met is a timeout by
+            // definition, so there is no point sending it.
+            HttpRequest req = HttpRequest.newBuilder(URI.create(chatUrl))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + apiKey)
+                    .timeout(Duration.ofSeconds(
+                            wall.attemptTimeoutSeconds(Math.max(1, timeoutSeconds), 1)))
+                    .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
+                    .build();
             try {
                 HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
                 if (resp.statusCode() / 100 != 2) {
@@ -143,6 +165,11 @@ public class GroqProvider implements AiProvider {
                                 resp.statusCode(), model, detail);
                         RetryPolicy.logRetry(log, "groq", "chat", attempt, wait,
                                 "HTTP " + resp.statusCode());
+                        if (!wall.allows(wait, 1000L)) {
+                            log.warn("groq: chat retry {} would pass the time budget (wait {} ms, {} ms left)",
+                                    attempt, wait, wall.remainingMillis());
+                            return Optional.empty();
+                        }
                         if (!pause(wait)) {
                             return Optional.empty();
                         }
@@ -172,6 +199,11 @@ public class GroqProvider implements AiProvider {
                     log.warn("groq: chat call failed (model={}, error={})", model, shortError(e));
                     long wait = RetryPolicy.delayMillis(attempt, -1L);
                     RetryPolicy.logRetry(log, "groq", "chat", attempt, wait, e.getClass().getSimpleName());
+                    if (!wall.allows(wait, 1000L)) {
+                        log.warn("groq: chat retry {} would pass the time budget (wait {} ms, {} ms left)",
+                                attempt, wait, wall.remainingMillis());
+                        return Optional.empty();
+                    }
                     if (!pause(wait)) {
                         return Optional.empty();
                     }

@@ -163,7 +163,10 @@ public class SkillVerifier {
         Optional<String> reply;
         chatCalls.incrementAndGet();
         try {
-            reply = ai.generate(systemPrompt(), userPrompt, TEMPERATURE, MAX_OUTPUT_TOKENS,
+            // User-facing: this runs while somebody watches a score. The budget
+            // covers the whole call, retries included, so a busy provider cannot
+            // turn a five-second score into a three-minute one.
+            reply = ai.generateInteractive(systemPrompt(), userPrompt, TEMPERATURE, MAX_OUTPUT_TOKENS,
                     props.getVerifyTimeoutSeconds());
         } catch (RuntimeException e) {
             // AiService is not supposed to throw, but never let a score fail here.

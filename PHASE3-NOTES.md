@@ -2,8 +2,8 @@
 
 **Feature:** "Check a job" — paste any job description and get the same score you would get after applying, without applying.
 
-**Branch:** `feature/v2-upgrade`, on top of the Phase 2e commit `6d2142c`.
-**Tests:** 279 total, 62 of them new in this phase. `mvn clean package` is green.
+**Branch:** `feature/v2-upgrade`, on top of the Phase 2e commit `6d2142c`, plus 3b on top of the Phase 3 commit `93a2346`.
+**Tests:** 307 total. Phase 3 added 62, Phase 3b added 28. `mvn clean package` is green.
 **Scoring:** untouched. Not one formula, weight, threshold or clamp was changed. If you are checking that claim, the diff for this phase does not include `CompanyScoreService`, `AtsWeights`, `HybridScoreService` or `GeneralScoreService` — except for the transient entry point added to `ApplicationService`, which calls the existing code and does not modify it.
 
 ---
@@ -100,6 +100,44 @@ With an AI key configured the long tail improves a lot, because the model reads 
 
 ---
 
+## Phase 3b — the time budget
+
+### The problem, honestly
+
+A real log showed a Check-a-job request waiting about **three and a half minutes**. Gemini answered 503, then timed out, on each of four attempts at 60 seconds apiece; Groq answered 403; and only after all of that did the keyword parser run.
+
+Nothing in that chain was malfunctioning. Every part behaved as configured. The configuration simply had no idea somebody was watching, and a 60-second timeout multiplied by four attempts plus a second provider is minutes, not seconds.
+
+### What changed
+
+**A wall-clock deadline on every user-facing call** (`resumatch.ai.interactive-budget-seconds`, default 20). It covers every attempt, every backoff wait, *and* the fallback provider. Each attempt is given `min(normal timeout, time left)`; a retry is never started when its wait plus an attempt would overrun; if the primary eats the budget the fallback is skipped rather than started for the sake of also timing out. The deadline is threaded into the providers' own retry loops (`RetryPolicy.Budget`), so the rule holds no matter how the provider would otherwise behave. Background and calibration work is untouched and keeps the long timeouts.
+
+**Keyword parse first.** The JD service now runs the rule parser *before* the network call. The fallback is finished and sitting there before the first byte goes out, so the wait never ends in nothing.
+
+**A provider cool-down.** 401/403 pauses a provider for five minutes (a bad key does not fix itself). A provider that exhausts its retries is paused for sixty seconds. Paused providers are skipped instantly, count as "no reply", and clear on success. `GET /api/ai/status` shows the pauses.
+
+**Honest UI.** When the AI was configured and did not answer, the page no longer says the neutral "Parsed by keyword rules" — it says the AI was busy, the reading used keywords, and the reader can add what is missing. The loading line states the 20-second ceiling instead of implying it is instant. My Scores says the same in one plain line after a refresh or a what-if.
+
+**Small polish.** An advert with no title gets its first non-empty line (trimmed to 60 characters, markdown marks stripped) as its Recent-checks title, instead of "Untitled job" four times in a row. The subtitle now reads "Paste any job description and see how your resume measures up. Nothing is applied to, and nothing is saved except your score."
+
+### Why a budget rather than a shorter timeout
+
+Because the delay was never inside one request. A timeout bounds an attempt; a budget bounds the *call*, which is what a person actually waits through. Lowering the timeout alone would have made four attempts of 20 seconds instead of 60 — still over a minute — and would have broken the slow-but-working background case where a long generation is fine because nobody is watching.
+
+### What the user loses when the budget runs out
+
+Speed, not correctness. The keyword parse has already run, so the score is real: same engine, same formula, same resume, against the skills the advert actually names. The list is shorter than the AI's would have been, the page says so, and the chip editor makes fixing it one click. What they never get is an endless spinner.
+
+### Two questions worth being able to answer
+
+**Q: How do you know the budget is actually enforced and not just documented?**
+
+Because it is tested at three levels. `TimeBudgetTest` drives the arithmetic with a moveable clock: elapsed time across a provider that always times out stays inside the budget, the fallback is skipped when nothing is left, and a retry that cannot finish is not started. `ProviderCooldownTest` proves the pauses and the instant skip. And the whole thing was exercised against a real HTTP server answering 503 on every attempt: with an 8-second budget and a 60-second per-attempt timeout, the request returned in **6.6 s**, the log said "retry 3 would pass the time budget (wait 9016 ms, 1439 ms left)", and the response carried the rule-based score. Against a server answering 403 the same request returned in **118 ms** and paused the provider for 299 seconds.
+
+**Q: Why pause a provider at all? Isn't that just another cache of bad news?**
+
+A 403 is not bad luck, it is a wrong key — and the old code asked it again on every click, waited, logged, and failed, forever. Pausing it for five minutes turns "every action is slow and broken" into "one action is slow, the rest are fast". The sixty-second pause is different in kind: it only fires after a provider has already tried its full retry schedule, so it is not a first impression being cached, it is a second one being declined. Both clear on any success, and both are visible on `/api/ai/status` rather than being invisible magic.
+
 ## What was verified in a real browser / against the running app
 
 The app was booted with the demo seed on a fresh H2 database and exercised as `priya@demo.com`.
@@ -111,6 +149,15 @@ The app was booted with the demo seed on a fresh H2 database and exercised as `p
 - History returned exactly 10 rows with real timestamps.
 - `JOB_POSTINGS` (6), `APPLICATIONS` (14) and `COMPANY_SCORES` (14) were unchanged from the seed after fifteen checks; `JD_CHECKS` had 15 rows; and the `JD_CHECKS` schema has no column capable of holding the advert or the resume.
 - `seeker-scores.html` still loads its five rows through `GET /api/seeker/company-scores` after the shared renderer was extracted, with the same `totalScore` / `ruleScore` / `semanticAvailable` fields the page expects.
+
+### Phase 3b, against the running app
+
+- **503 on every attempt, 8-second budget, 60-second per-attempt timeout:** JD check returned in **6.6 s**. The log shows retries at 2.2 s and 4.3 s, then "retry 3 would pass the time budget (wait 9016 ms, 1439 ms left)". The response was the rule-based score, `parseMethod: "rules"`, `aiConfigured: true` — the flag the page turns into "the AI was busy".
+- **The next request:** **35 ms**, log line "gemini is paused (failed after its retries), skipping it", `/api/ai/status` reporting `paused: true` and the expiry.
+- **403 on every attempt:** returned in **118 ms**, and the provider was paused for **299 seconds** with reason "access denied (HTTP 403)". The first build of this gave only 60 seconds, because the generic "failed after its retries" pause was applied on top of the longer one; a regression test now pins the five-minute case.
+- **Title fallback:** adverts posted with no `title` came back in history as "Head of Platform Engineering" and "Machine Learning Engineer" — their first lines — not "Untitled job".
+- **Copy:** the four required strings are present in the served page (subtitle, 20-second loading line, the AI-was-busy note, "Parsed by AI").
+- **No AI key:** the same JD check took **59 ms** and reported `aiConfigured: false`, so the page shows the neutral keyword-rules line rather than blaming a busy AI that was never configured.
 
 **Skipped:** the 375 px browser check. No browser binary is present in this environment and installing one (~280 MB) would have broken the 128 MB workspace limit. What was checked instead: the page served at 200 with all required elements present (textarea, `0 / 8000` counter, "Check my score", "Skills we read from this job", Re-score button, Recent checks, the shared `score-view.js`, viewport meta), and the responsive rules in `app.css` were read rather than watched — at `max-width: 700px` the form padding drops, chips stack into a column, the action buttons go full width, the add-skill row wraps, and the history score column stacks vertically. The CSS is straightforward and every wrapping container already has `min-width: 0`, but this is a code reading, not a rendering, and should be confirmed in a real browser before anyone calls the feature mobile-ready.
 

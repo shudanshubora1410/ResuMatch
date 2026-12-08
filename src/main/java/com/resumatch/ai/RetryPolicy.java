@@ -156,6 +156,62 @@ public final class RetryPolicy {
         }
     }
 
+    /**
+     * Where the wall is. A provider's retry loop consults this before each
+     * attempt and before each wait, so a user-facing call cannot overshoot its
+     * deadline no matter how many retries the schedule would normally allow.
+     *
+     * <p>{@link #unlimited()} keeps the old behaviour exactly, for background
+     * and calibration work where nobody is watching a spinner.</p>
+     */
+    public interface Budget {
+
+        /** Milliseconds left, never negative. Long.MAX_VALUE when unlimited. */
+        long remainingMillis();
+
+        /** True when an attempt of this length still fits inside what is left. */
+        boolean allowsAttempt(long attemptMillis);
+
+        /** True when waiting and then attempting both fit. */
+        default boolean allows(long waitMillis, long attemptMillis) {
+            return remainingMillis() >= Math.max(0L, waitMillis) + Math.max(0L, attemptMillis);
+        }
+
+        /** The timeout to give one attempt: the normal one, cut to what is left. */
+        default int attemptTimeoutSeconds(int normalSeconds, int floorSeconds) {
+            if (remainingMillis() == Long.MAX_VALUE) {
+                return Math.max(1, normalSeconds);
+            }
+            long left = (remainingMillis() + 999L) / 1000L;
+            if (left <= 0) {
+                return Math.max(1, floorSeconds);
+            }
+            return (int) Math.max(Math.max(1, floorSeconds), Math.min(normalSeconds, left));
+        }
+
+        /** No deadline; every question answers yes. */
+        static Budget unlimited() {
+            return UNLIMITED;
+        }
+
+        Budget UNLIMITED = new Budget() {
+            @Override
+            public long remainingMillis() {
+                return Long.MAX_VALUE;
+            }
+
+            @Override
+            public boolean allowsAttempt(long attemptMillis) {
+                return true;
+            }
+
+            @Override
+            public boolean allows(long waitMillis, long attemptMillis) {
+                return true;
+            }
+        };
+    }
+
     /** Sleep hook. Tests run the schedule through here instead of waiting. */
     public interface Sleeper {
         void sleep(long millis) throws InterruptedException;
