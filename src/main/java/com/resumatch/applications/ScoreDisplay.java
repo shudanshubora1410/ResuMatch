@@ -405,6 +405,51 @@ public final class ScoreDisplay {
         return out;
     }
 
+    /**
+     * An UNSAVED score row built from a fresh computation, so a score that was
+     * never stored can be handed to {@link #view} and rendered by exactly the
+     * same code as a saved one. The caller must never pass this to a repository:
+     * id is null on purpose, and the whole point of the caller (the pasted-JD
+     * check) is that nothing is written.
+     */
+    public static CompanyScoreEntity transientRow(com.resumatch.ats.CompanyScoreService.ScoreOutput out) {
+        CompanyScoreEntity cs = new CompanyScoreEntity();
+        cs.id = null;
+        cs.totalScore = out.total;
+        cs.ruleScore = out.ruleScore;
+        cs.semanticScore = out.semanticScore;
+        cs.semanticAvailable = out.semanticAvailable;
+        cs.baseScore = out.baseScore;
+        cs.scoringVersion = com.resumatch.ats.CompanyScoreService.SCORING_VERSION;
+        cs.computedAt = java.time.Instant.now();
+        cs.mustHaveScore = out.mustHave;
+        cs.niceToHaveScore = out.niceToHave;
+        cs.experienceScore = out.experience;
+        cs.educationScore = out.education;
+        cs.formattingScore = out.formatting;
+        cs.matchedSkillsJson = out.matchedSkillsJson;
+        cs.missingSkillsJson = out.missingSkillsJson;
+        cs.explanationJson = out.explanationJson;
+        cs.recommendationsJson = out.recommendationsJson;
+        return cs;
+    }
+
+    /** The AI-found skills for a fresh (not stored) computation. */
+    public static List<AiSkill> aiSkillsOf(List<AiSkill> computed, java.util.Collection<String> alreadyMatched) {
+        Set<String> skip = new LinkedHashSet<>();
+        for (String s : alreadyMatched) {
+            skip.add(normalise(s));
+        }
+        List<AiSkill> out = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (AiSkill a : computed == null ? List.<AiSkill>of() : computed) {
+            if (a == null || a.skill() == null || a.skill().isBlank()) continue;
+            if (skip.contains(normalise(a.skill()))) continue;
+            if (seen.add(normalise(a.skill()))) out.add(a);
+        }
+        return out;
+    }
+
     private static Set<String> normalisedSet(List<String> a, List<String> b) {
         Set<String> out = new LinkedHashSet<>();
         for (String s : a) {

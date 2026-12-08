@@ -10,15 +10,18 @@ public class AliasIndex {
     private final Map<String, Long> aliasToSkillId = new HashMap<>();
     private final Map<Long, String> skillIdToName = new HashMap<>();
     private final Map<Long, Set<String>> skillIdToAliases = new HashMap<>();
+    private final Map<String, Long> canonicalToSkillId = new HashMap<>();
     private final List<String> sortedAliases = new ArrayList<>();
 
     public void load(List<AliasRow> rows) {
         aliasToSkillId.clear();
         skillIdToName.clear();
         skillIdToAliases.clear();
+        canonicalToSkillId.clear();
         for (AliasRow r : rows) {
             aliasToSkillId.put(r.normalizedAlias, r.skillId);
             skillIdToName.putIfAbsent(r.skillId, r.canonicalName);
+            canonicalToSkillId.putIfAbsent(r.canonicalName, r.skillId);
             skillIdToAliases.computeIfAbsent(r.skillId, k -> new HashSet<>()).add(r.normalizedAlias);
         }
         sortedAliases.clear();
@@ -108,6 +111,103 @@ public class AliasIndex {
             }
         }
         return scan;
+    }
+
+    /**
+     * Position of the FIRST mention of any alias of {@code canonicalName} in
+     * {@code text}, or -1 when it is not there. Used by the job-description
+     * parser, which needs to know WHERE a skill was mentioned so it can read the
+     * cue words around it. Keeps the alias list private: callers get a position
+     * back, not the dictionary.
+     */
+    /**
+     * Position of the FIRST mention of any alias of {@code canonicalName} in
+     * {@code text}, or -1 when it is not there.
+     *
+     * <p>The caller is responsible for passing text that is already lowercased
+     * and normalised the way aliases are stored. Re-normalising here would be
+     * convenient but wrong: {@link TextNormalizer#normalize} collapses runs of
+     * whitespace, so every offset it reports would drift against the caller's
+     * own copy of the string. That drift is what made the job-description
+     * parser read cue words from the wrong sentence.</p>
+     */
+    public int firstMentionIndex(String text, String canonicalName) {
+        if (text == null || text.isBlank() || canonicalName == null) return -1;
+        Long id = canonicalToSkillId.get(canonicalName);
+        if (id == null) return -1;
+        int best = -1;
+        for (String alias : skillIdToAliases.getOrDefault(id, Set.of())) {
+            int at = indexOfWord(text, alias);
+            if (at >= 0 && (best < 0 || at < best)) best = at;
+        }
+        return best;
+    }
+
+    /**
+     * Index of {@code alias} in {@code text} where both ends sit on a word
+     * boundary.
+     *
+     * <p>A boundary is any character that is not a letter or digit, not just a
+     * space. "Java." and "Java," are how skills are actually written in prose; an
+     * earlier version demanded a space and therefore missed every skill followed
+     * by punctuation, which in a real job description is most of them.</p>
+     */
+    private static int indexOfWord(String text, String alias) {
+        int from = 0;
+        while (true) {
+            int idx = text.indexOf(alias, from);
+            if (idx < 0) return -1;
+            boolean leftOk = idx == 0 || !isWordChar(text.charAt(idx - 1));
+            int right = idx + alias.length();
+            boolean rightOk = right == text.length() || !isWordChar(text.charAt(right));
+            if (leftOk && rightOk) {
+                return idx;
+            }
+            from = idx + Math.max(1, alias.length());
+        }
+    }
+
+    private static boolean isWordChar(char c) {
+        return Character.isLetterOrDigit(c);
+    }
+
+    /**
+     * Every place {@code canonicalName} or one of its aliases appears in
+     * {@code text}, in order. Used by the job-description parser, which has to
+     * see a second mention of the same skill: a skill can be listed under "nice
+     * to have" and again under "requirements", and the stricter reading wins.
+     */
+    public List<Integer> allMentionIndices(String text, String canonicalName) {
+        Long id = canonicalToSkillId.get(canonicalName);
+        if (id == null) {
+            return List.of();
+        }
+        List<Integer> out = new ArrayList<>();
+        for (String alias : skillIdToAliases.getOrDefault(id, Set.of())) {
+            if (alias.isEmpty()) continue;
+            int from = 0;
+            while (true) {
+                int idx = indexOfWord(text, alias, from);
+                if (idx < 0) break;
+                out.add(idx);
+                from = idx + Math.max(1, alias.length());
+            }
+        }
+        Collections.sort(out);
+        return out;
+    }
+
+    /** indexOfWord, starting the search at {@code from}. */
+    private static int indexOfWord(String text, String alias, int from) {
+        while (true) {
+            int idx = text.indexOf(alias, from);
+            if (idx < 0) return -1;
+            boolean leftOk = idx == 0 || !isWordChar(text.charAt(idx - 1));
+            int right = idx + alias.length();
+            boolean rightOk = right == text.length() || !isWordChar(text.charAt(right));
+            if (leftOk && rightOk) return idx;
+            from = idx + Math.max(1, alias.length());
+        }
     }
 
     public static class SkillScan {

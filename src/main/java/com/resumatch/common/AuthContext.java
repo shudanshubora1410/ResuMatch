@@ -15,13 +15,13 @@ public final class AuthContext {
 
     public static Long userId(HttpSession session) {
         Object v = session.getAttribute(SESSION_USER_ID);
-        if (v == null) throw new SecurityException("Not authenticated");
+        if (v == null) throw new NotAuthenticatedException("Not authenticated");
         return ((Number) v).longValue();
     }
 
     public static String role(HttpSession session) {
         Object v = session.getAttribute(SESSION_ROLE);
-        if (v == null) throw new SecurityException("Not authenticated");
+        if (v == null) throw new NotAuthenticatedException("Not authenticated");
         return (String) v;
     }
 

@@ -7,9 +7,10 @@ import org.springframework.stereotype.Component;
  * Every number that shapes the hybrid score lives here, nowhere else.
  * All values are overridable with environment variables.
  *
- * <p><b>Calibration status: PROVISIONAL.</b> A full real-key run (28 pairs,
- * 20 labelled cases) produced the findings behind these numbers - see
- * {@code PHASE2-NOTES.md} §2a. Two things changed as a result:</p>
+ * <p><b>Calibration status: FINAL.</b> A full real-key run (28 pairs, 20
+ * labelled cases) produced the findings behind these numbers, and a later
+ * 28-pair run confirmed them - see {@code PHASE2-NOTES.md} §2a and §2c. Two
+ * things changed as a result:</p>
  *
  * <ul>
  *   <li>The old "margin" rule is gone. Real paraphrase matches had margins of
@@ -30,25 +31,31 @@ public class SemanticProperties {
     /** Master switch. When false the app behaves exactly as it did before Phase 2. */
     private boolean enabled = true;
 
+    /**
+     * False since Phase 3: the thresholds are final. Kept as a property only so
+     * the calibration endpoint can label which regime it is reporting on.
+     */
+    private boolean provisional = false;
+
     /** Weight of the semantic score in the hybrid: hybrid = (1-W)*rule + W*semantic. */
     private double hybridWeight = 0.30;
 
     /**
-     * PROVISIONAL. Document cosine mapped to 0 points. Measured with top-K
+     * Document cosine mapped to 0 points. Measured with top-K
      * pooling on a real Gemini run: unrelated resume x job pairs peaked at 0.7677
      * over 32 pairs, so 0.77 is where the safe band starts.
      */
     private double floor = 0.77;
 
     /**
-     * PROVISIONAL. Document cosine mapped to 100 points. Genuine matches measured
+     * Document cosine mapped to 100 points. Genuine matches measured
      * 0.80-0.85 on the same run, so 0.85 is the top of the real range - above it
      * the map would be extrapolating.
      */
     private double ceil = 0.85;
 
     /**
-     * PROVISIONAL. Stage-1 gate: the best chunk cosine a skill needs before the
+     * Stage-1 gate: the best chunk cosine a skill needs before the
      * chat model is asked to verify it. Labelled-true paraphrases bottomed out at
      * 0.7562 and labelled-false phrases topped out at 0.7433, so 0.75 sits in
      * the gap between them. It only nominates - the verifier decides.
@@ -118,6 +125,14 @@ public class SemanticProperties {
 
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
+    }
+
+    public boolean isProvisional() {
+        return provisional;
+    }
+
+    public void setProvisional(boolean provisional) {
+        this.provisional = provisional;
     }
 
     public double getHybridWeight() {

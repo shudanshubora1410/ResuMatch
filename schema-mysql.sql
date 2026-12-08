@@ -305,6 +305,25 @@ CREATE TABLE IF NOT EXISTS `users` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ---------------------------------------------------------------------
+-- Phase 3: "Check a job" history.
+-- Deliberately holds no JD text and no resume text: a pasted advert can
+-- contain anything the seeker did not mean to share, and the history list
+-- only needs a title, a score and a date to be useful.
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `jd_checks` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `seeker_id` bigint NOT NULL,
+  `title` varchar(200) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `company` varchar(200) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `jd_hash` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `final_score` double DEFAULT NULL,
+  `label` varchar(40) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` datetime(6) NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_jd_checks_seeker` (`seeker_id`,`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------------------------------------------------------------------
 -- Optional: pre-populate the canonical skills and their aliases.
 -- The application seeds these automatically on first boot, so this is
 -- only a convenience. Safe to run repeatedly.

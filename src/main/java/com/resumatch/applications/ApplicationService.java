@@ -172,6 +172,93 @@ public class ApplicationService {
     }
 
     /**
+     * Scores a resume against skills that came from a pasted job description.
+     *
+     * <p>This is the same path the What-if simulator uses, with two differences:
+     * the job does not exist (so nothing can be looked up), and the skill list is
+     * built from the JD parser rather than from a posting. The transient job
+     * object below is never saved - there is no INSERT anywhere in this method,
+     * and the caller must not add one. That is the whole point of "check a job":
+     * a seeker can measure themselves against an advert they never applied to
+     * without creating an application, a score row or a recruiter notification.</p>
+     *
+     * <p>The resume, its formatting flags and its general score are the real
+     * ones, so formatting and experience contribute exactly as they would on a
+     * real application.</p>
+     */
+    public CompanyScoreService.ScoreOutput computeScoreForPastedJob(ResumeExtractionEntity ex,
+                                                                    Long resumeVersionId,
+                                                                    String jobTitle,
+                                                                    String jobDescription,
+                                                                    List<JobSkillEntity> jobSkills,
+                                                                    List<String> hypotheticalSkills) {
+        List<ResumeFormatFlagEntity> flags = flagRepo.findByResumeVersionId(resumeVersionId);
+        AliasIndex.SkillScan scan = aliasIndexService.get()
+                .scan(ex.extractedText == null ? "" : ex.extractedText);
+        AliasIndex.SkillScan hyp = aliasIndexService.get().scanHypothetical(hypotheticalSkills);
+        GeneralScoreEntity gs = generalScoreRepo
+                .findFirstByResumeVersionIdOrderByScoredAtDesc(resumeVersionId).orElse(null);
+
+        // 1. Rule score, from the real resume and the parsed skills.
+        CompanyScoreService.ScoreOutput out = companyScoreService.compute(ex, jobSkills, flags, scan, hyp,
+                gs == null ? null : gs.totalScore);
+        double ruleScore = out.total;
+
+        // 2. Semantic layer. Uses the pasted JD as the "job text", so meaning
+        // matching sees the advert rather than a posting row that does not exist.
+        JobPostingEntity transientJob = new JobPostingEntity();
+        transientJob.title = jobTitle;
+        transientJob.description = jobDescription;
+        SemanticResult semantic = computeSemantic(ex, transientJob, jobSkills, out, hypotheticalSkills);
+
+        // 3. Same blend, same weights, same clamps as a real application.
+        HybridScoreService.HybridScore hybrid = hybridScoreService.blend(ruleScore, semantic);
+        out.ruleScore = hybrid.ruleScore;
+        out.baseScore = hybrid.ruleScore;
+        out.semanticScore = hybrid.semanticScore;
+        out.semanticAvailable = hybrid.semanticAvailable;
+        out.total = hybrid.finalScore;
+        out.semantic = semantic;
+        out.explanationJson = withSemanticExplanation(out, semantic, hybrid);
+        out.recommendations = withSemanticRecommendations(out, semantic, hybrid);
+        out.recommendationsJson = writeJson(out.recommendations);
+        return out;
+    }
+
+    /**
+     * Builds the transient job-skill rows the scoring engine needs from a parsed
+     * JD. Weights are the project's defaults (1.0 each) because a pasted advert
+     * carries no weighting - inventing one would be a new formula.
+     */
+    public static List<JobSkillEntity> transientJobSkills(List<String> required, List<String> bonus) {
+        List<JobSkillEntity> out = new ArrayList<>();
+        int i = 0;
+        for (String s : required == null ? List.<String>of() : required) {
+            if (s == null || s.isBlank()) continue;
+            JobSkillEntity js = new JobSkillEntity();
+            js.jobId = null;                 // transient: never saved
+            js.rawSkillText = s.trim();
+            js.normalizedSkillText = com.resumatch.ats.TextNormalizer.skillKey(s);
+            js.importance = com.resumatch.common.SkillImportance.MUST_HAVE;
+            js.weight = java.math.BigDecimal.ONE;
+            out.add(js);
+            i++;
+        }
+        for (String s : bonus == null ? List.<String>of() : bonus) {
+            if (s == null || s.isBlank()) continue;
+            JobSkillEntity js = new JobSkillEntity();
+            js.jobId = null;
+            js.rawSkillText = s.trim();
+            js.normalizedSkillText = com.resumatch.ats.TextNormalizer.skillKey(s);
+            js.importance = com.resumatch.common.SkillImportance.NICE_TO_HAVE;
+            js.weight = java.math.BigDecimal.ONE;
+            out.add(js);
+            i++;
+        }
+        return out;
+    }
+
+    /**
      * Runs the semantic matcher, swallowing every failure. The What-if
      * simulator calls this repeatedly with different hypothetical skills; the
      * resume chunks / job text / skill phrases are identical between runs, so

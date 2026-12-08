@@ -1140,7 +1140,7 @@ public class SemanticCalibrationService {
         t.put("docTopK", props.getDocTopK());
         t.put("maxCandidates", props.getMaxCandidates());
         t.put("hybridWeight", props.getHybridWeight());
-        t.put("provisional", true);
+        t.put("provisional", props.isProvisional());
         return t;
     }
 }

@@ -15,6 +15,7 @@
         <a href="/pages/seeker-resume.html">Resume</a>
         <a href="/pages/seeker-jobs.html">Jobs</a>
         <a href="/pages/seeker-scores.html" class="active">My scores</a>
+        <a href="/pages/jd-check.html">Check a job</a>
         <a href="/pages/seeker-applications.html">Applications</a>
         <a href="#" id="logoutBtn" class="btn small">Log out</a>
         <a href="#" id="notifBell" class="bell" title="Notifications">🔔</a>
@@ -56,6 +57,7 @@
   </div>
 
   <script src="/js/app.js"></script>
+  <script src="/js/score-view.js"></script>
   <script>
     document.getElementById('logoutBtn').addEventListener('click', async (e) => {
       e.preventDefault();
@@ -158,165 +160,20 @@
 
       const d = s.display || {};
       const total = Number(s.totalScore) || 0;
-      const key = matchLabelKey(total);
-
-      document.getElementById('scoreDetail').innerHTML = `
-        <div class="ms-detail-head">
-          <div class="ms-detail-title">
-            <p class="meta">${escapeHtml(s.jobTitle || 'Job #' + s.jobId)}${d.companyName ? ' · ' + escapeHtml(d.companyName) : ''}</p>
-            <h2 class="ms-headline">${escapeHtml(d.label || matchLabel(total))}</h2>
-            <p class="ms-summary">${escapeHtml(d.summary || '')}</p>
-            ${d.stale ? `<p class="ms-stale">${escapeHtml(staleText(d))}</p>` : ''}
-          </div>
-          <div class="ms-big-score ms-big-${key}">
-            <span class="ms-score-num">${fmtScore(total)}</span><span class="ms-score-of">/ 100</span>
-          </div>
-        </div>
-
-        ${skillsBlock(d, s)}
-        ${aiBlock(d)}
-        ${recommendationsBlock(d)}
-        ${explainBlock(s, d)}
-        ${simulatorBlock(s)}
-      `;
+      // One shared renderer for this page and "Check a job": the markup lives in
+      // /js/score-view.js, so editing the wording in one place changes both.
+      document.getElementById('scoreDetail').innerHTML =
+        ScoreView.headerHtml(s, d, {
+          eyebrow: escapeHtml(s.jobTitle || 'Job #' + s.jobId) +
+                   (d.companyName ? ' · ' + escapeHtml(d.companyName) : ''),
+          staleText: d.stale ? ScoreView.staleText(d) : ''
+        }) +
+        ScoreView.bodyHtml(s, d, { simulator: true });
 
       wireSimulator(s);
     }
 
-    function staleText(d) {
-      const when = d.computedAt ? new Date(d.computedAt).toLocaleDateString('en-GB',
-        { day: 'numeric', month: 'short', year: 'numeric' }) : 'an earlier date';
-      return `Calculated on ${when} with an older version.`;
-    }
-
-    // --------------------------------------------------------- required skills
-
-    function skillsBlock(d, s) {
-      const mustTotal = d.mustTotal || 0;
-      const mustMatched = d.mustMatched || 0;
-      const niceTotal = d.niceTotal || 0;
-      const niceMatched = d.niceMatched || 0;
-      const matched = (s.matchedSkills || {});
-      const missing = (s.missingSkills || {});
-      if (!mustTotal && !niceTotal) {
-        return '';
-      }
-      return `
-        <section class="ms-section">
-          <h3 class="ms-h3">Required skills</h3>
-          ${mustTotal ? `<p class="ms-count">You have <b>${mustMatched}</b> of <b>${mustTotal}</b>.</p>` : '<p class="ms-count">This job lists no required skills.</p>'}
-          <div class="chips ms-chips">
-            ${(matched.mustHave || []).map(x => `<span class="chip match" title="You have this">${escapeHtml(x)}</span>`).join('')}
-            ${(missing.mustHave || []).map(x => `<span class="chip miss" title="Missing">${escapeHtml(x)}</span>`).join('')}
-            ${!(matched.mustHave || []).length && !(missing.mustHave || []).length ? '<span class="muted">None listed.</span>' : ''}
-          </div>
-
-          ${niceTotal ? `
-            <h3 class="ms-h3" style="margin-top: 28px;">Bonus skills</h3>
-            <p class="ms-count">You have <b>${niceMatched}</b> of <b>${niceTotal}</b>.</p>
-            <div class="chips ms-chips">
-              ${(matched.niceToHave || []).map(x => `<span class="chip match" title="You have this">${escapeHtml(x)}</span>`).join('')}
-              ${(missing.niceToHave || []).map(x => `<span class="chip nice" title="Missing">${escapeHtml(x)}</span>`).join('')}
-              ${!(matched.niceToHave || []).length && !(missing.niceToHave || []).length ? '<span class="muted">None listed.</span>' : ''}
-            </div>` : ''}
-        </section>`;
-    }
-
-    // ------------------------------------------------------------- AI skills
-
-    function aiBlock(d) {
-      const found = (d.aiSkills || []).filter(a => a && a.skill);
-      if (!found.length) {
-        return ''; // hidden entirely when the AI found nothing - no empty header
-      }
-      return `
-        <section class="ms-section ms-ai">
-          <h3 class="ms-h3">Skills the AI found in your resume</h3>
-          <p class="ms-hint">Not written as exact keywords, but your resume supports them. The quote is what the checker read.</p>
-          <ul class="ms-ai-list">
-            ${found.map(a => `
-              <li>
-                <span class="chip match">${escapeHtml(a.skill)}</span>
-                ${a.quote ? `<q class="ms-quote">${escapeHtml(a.quote)}</q>` : ''}
-              </li>`).join('')}
-          </ul>
-        </section>`;
-    }
-
-    // -------------------------------------------------------- recommendations
-
-    function recommendationsBlock(d) {
-      const required = d.addRequired || [];
-      const bonus = d.addBonus || [];
-      const lines = d.recommendations || [];
-      if (!required.length && !bonus.length && !lines.length) {
-        return '';
-      }
-      // The "add these" lines and the per-item advice are separate on purpose:
-      // chips answer "what", the sentences answer "how".
-      const advice = lines.length
-        ? `<ol class="ms-rec-list">${lines.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ol>`
-        : '';
-      return `
-        <section class="ms-section">
-          <h3 class="ms-h3">What would raise this score</h3>
-          ${required.length ? `<p class="ms-add-line">Add these missing required skills:
-            ${required.map(x => `<span class="chip miss">${escapeHtml(x)}</span>`).join(' ')}</p>` : ''}
-          ${bonus.length ? `<p class="ms-add-line">Bonus skills worth adding:
-            ${bonus.map(x => `<span class="chip nice">${escapeHtml(x)}</span>`).join(' ')}</p>` : ''}
-          ${advice}
-        </section>`;
-    }
-
-    // ------------------------------------------------- how was this calculated
-
-    function explainBlock(s, d) {
-      const rule = s.ruleScore == null ? s.totalScore : s.ruleScore;
-      const avail = !!s.semanticAvailable;
-      const sem = s.semanticScore;
-      let exp = {};
-      try { exp = JSON.parse(s.explanation || '{}'); } catch (_) {}
-      const part = (label, val, outOf) => `
-        <div class="ms-exp-row">
-          <span class="ms-exp-label">${label}</span>
-          <span class="ms-exp-bar"><i style="width:${Math.max(0, Math.min(100, (Number(val) || 0) / (outOf || 100) * 100))}%"></i></span>
-          <span class="ms-exp-val">${fmtScore(val)} / ${outOf}</span>
-        </div>`;
-      return `
-        <details class="ms-explain">
-          <summary>How was this calculated?</summary>
-          <div class="ms-explain-body">
-            <p class="ms-hint">${escapeHtml(d.weightsLine || '70% from keyword matching, 30% from AI meaning-matching')}.
-              Every number below is out of its own maximum.</p>
-            ${part('Keywords', rule, 100)}
-            ${part('AI meaning', avail ? sem : 0, 100)}
-            ${!avail ? `<p class="ms-note">AI check unavailable, score uses keywords only.</p>` : ''}
-
-            <h4 class="ms-h4">Score parts</h4>
-            ${part('Required skills', exp.mustHave && exp.mustHave.score, exp.mustHave ? Math.round(exp.mustHave.outOf) : 50)}
-            ${part('Bonus skills', exp.niceToHave && exp.niceToHave.score, exp.niceToHave ? Math.round(exp.niceToHave.outOf) : 20)}
-            ${part('Experience', exp.experience && exp.experience.score, exp.experience ? Math.round(exp.experience.outOf) : 15)}
-            ${part('Education', exp.education && exp.education.score, exp.education ? Math.round(exp.education.outOf) : 5)}
-            ${part('Formatting', exp.formatting && exp.formatting.score, exp.formatting ? Math.round(exp.formatting.outOf) : 10)}
-          </div>
-        </details>`;
-    }
-
     // ------------------------------------------------------------ try a skill
-
-    function simulatorBlock(s) {
-      return `
-        <section class="simulator ms-sim">
-          <h3 class="ms-h3" style="margin-bottom: 4px;">Try adding a skill</h3>
-          <p class="ms-hint">See what your score would be if you also had a skill. Nothing is saved.</p>
-          <div class="ms-sim-form">
-            <label class="ms-sr" for="hypo">Skill to try</label>
-            <input class="input" id="hypo" placeholder="e.g. Docker" autocomplete="off" />
-            <button class="btn primary" id="runHypo" type="button">See new score</button>
-          </div>
-          <div id="hypoResult" class="ms-sim-result" hidden></div>
-        </section>`;
-    }
 
     async function wireSimulator(s) {
       const btn = document.getElementById('runHypo');
