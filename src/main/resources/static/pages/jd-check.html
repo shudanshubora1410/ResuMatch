@@ -33,58 +33,131 @@
       </div>
     </div>
 
-    <section class="jc-form" aria-label="Paste a job description">
-      <div class="jc-row">
-        <label class="jc-field">
-          <span class="jc-label">Job title <span class="jc-opt">(optional)</span></span>
-          <input class="input" id="jdTitle" placeholder="e.g. Backend Engineer" autocomplete="off" />
-        </label>
-        <label class="jc-field">
-          <span class="jc-label">Company <span class="jc-opt">(optional)</span></span>
-          <input class="input" id="jdCompany" placeholder="e.g. Acme" autocomplete="off" />
-        </label>
+    <div class="jc-layout">
+      <!-- ---------------------------------------------------------- input -->
+      <div class="jc-col-input">
+        <ol class="jc-steps" id="jcSteps" aria-label="How this works">
+          <li class="jc-step"><span class="jc-step-num" aria-hidden="true">1</span>
+            <span class="jc-step-text">Paste a job description</span></li>
+          <li class="jc-step"><span class="jc-step-num" aria-hidden="true">2</span>
+            <span class="jc-step-text">See your score</span></li>
+          <li class="jc-step"><span class="jc-step-num" aria-hidden="true">3</span>
+            <span class="jc-step-text">Fix the gaps</span></li>
+        </ol>
+
+        <section class="jc-form" aria-labelledby="jcFormHeading">
+          <h2 class="ms-sr" id="jcFormHeading">Job details</h2>
+
+          <div class="jc-row">
+            <label class="jc-field" for="jdTitle">
+              <span class="jc-label">Job title <span class="jc-opt">(optional)</span></span>
+              <input class="input" id="jdTitle" placeholder="e.g. Backend Engineer" autocomplete="off" />
+            </label>
+            <label class="jc-field" for="jdCompany">
+              <span class="jc-label">Company <span class="jc-opt">(optional)</span></span>
+              <input class="input" id="jdCompany" placeholder="e.g. Acme" autocomplete="off" />
+            </label>
+          </div>
+
+          <div class="jc-field jc-full">
+            <label class="jc-label" for="jdText">Paste the job description here</label>
+            <textarea class="input jc-textarea" id="jdText" rows="10"
+                      aria-describedby="jdHint"
+                      placeholder="Copy the whole posting — the responsibilities, the requirements, the nice-to-haves. The more it says, the better the reading."
+                      maxlength="8000"></textarea>
+            <p class="jc-hint" id="jdHint">Ctrl+Enter checks it without reaching for the mouse.</p>
+          </div>
+
+          <div class="jc-actions">
+            <span class="jc-counter" id="jdCounter" aria-live="polite">0 / 8000</span>
+            <button class="btn primary" id="checkBtn" type="button">Check my score</button>
+          </div>
+
+          <div class="jc-sub-actions">
+            <button class="btn ghost" id="exampleBtn" type="button">Try an example</button>
+            <button class="btn ghost" id="clearBtn" type="button">Clear</button>
+          </div>
+
+          <div class="jc-error" id="jdError" role="alert" hidden></div>
+        </section>
       </div>
 
-      <label class="jc-field jc-full">
-        <span class="jc-label">Paste the job description here</span>
-        <textarea class="input jc-textarea" id="jdText" rows="10"
-                  placeholder="Copy the whole posting — the responsibilities, the requirements, the nice-to-haves. The more it says, the better the reading."
-                  maxlength="8000"></textarea>
-      </label>
+      <!-- --------------------------------------------------------- result -->
+      <div class="jc-col-result">
+        <div id="jcLive" aria-live="polite" class="jc-live">
 
-      <div class="jc-actions">
-        <span class="jc-counter" id="jdCounter" aria-live="polite">0 / 8000</span>
-        <button class="btn primary" id="checkBtn" type="button">Check my score</button>
+          <div class="jc-loading" id="jcLoading" hidden>
+            <div class="jc-skel" aria-hidden="true">
+              <div class="jc-skel-bar jc-skel-score"></div>
+              <div class="jc-skel-bar jc-skel-70"></div>
+              <div class="jc-skel-bar jc-skel-45"></div>
+              <div style="margin-top:16px;">
+                <span class="jc-skel-bar jc-skel-chip"></span>
+                <span class="jc-skel-bar jc-skel-chip"></span>
+                <span class="jc-skel-bar jc-skel-chip"></span>
+              </div>
+              <div class="jc-skel-bar jc-skel-90"></div>
+            </div>
+            <p class="jc-load-step" id="jcLoadStep">Reading the job...</p>
+            <p class="jc-load-fine">This can take up to 20 seconds.</p>
+          </div>
+
+          <section class="jc-result" id="jcResult" hidden>
+            <div id="jcDelta"></div>
+
+            <!-- 1. score first -->
+            <div class="jc-hero" id="jcHero">
+              <div>
+                <div class="jc-hero-score" id="jcHeroScore">—</div>
+                <div class="jc-hero-of">out of 100</div>
+              </div>
+              <div class="jc-hero-main">
+                <span class="ms-label jc-hero-label" id="jcHeroLabel"></span>
+                <h2 class="jc-hero-line" id="jcHeroHeading" tabindex="-1"></h2>
+                <p class="jc-hero-signals" id="jcHeroSignals"></p>
+              </div>
+            </div>
+
+            <!-- 2. what it was scored against -->
+            <p class="jc-against" id="jcAgainst"></p>
+
+            <!-- 3-5. skills, AI findings, recommendations, the maths -->
+            <div id="jcBody"></div>
+
+            <!-- 6. the editor -->
+            <details class="jc-editor" id="jcEditor">
+              <summary id="jcEditorSummary">Not quite right? Fix the skills we read</summary>
+              <div class="jc-editor-body">
+                <p class="jc-editor-help">Remove anything that is wrong, add anything we missed,
+                  then press Re-score.</p>
+                <p class="jc-method" id="jcMethod" aria-live="polite"></p>
+                <div id="jcChips"></div>
+                <div class="jc-editor-actions">
+                  <label class="ms-sr" for="jcAddSkill">Add a skill the job asks for</label>
+                  <input class="input" id="jcAddSkill" placeholder="Add a skill the job asks for" autocomplete="off" />
+                  <button class="btn" id="jcAddBtn" type="button">Add</button>
+                  <button class="btn primary" id="jcRescoreBtn" type="button" disabled>Re-score</button>
+                </div>
+                <p class="jc-editor-dup" id="jcDup" role="status" hidden></p>
+                <p class="jc-warn" id="jcWarnings" hidden></p>
+              </div>
+            </details>
+          </section>
+
+          <!-- first-run placeholder inside the result column -->
+          <div class="jc-empty" id="jcEmptyState">
+            <h3 style="margin: 0 0 8px;">Your score will appear here</h3>
+            <p class="muted" style="margin: 0;">Paste a job description and press “Check my score”.
+              Nothing is applied to, and the job text is never stored.</p>
+          </div>
+        </div>
       </div>
-      <div class="jc-error" id="jdError" role="alert" hidden></div>
-    </section>
-
-    <div class="jc-loading" id="jcLoading" hidden>
-      <div class="ms-skeleton"></div>
-      <div class="ms-skeleton"></div>
-      <p class="muted" style="margin: 12px 0 0;">Reading the job... this can take up to 20 seconds.</p>
     </div>
 
-    <section class="jc-result" id="jcResult" hidden>
-      <div class="jc-read" id="jcRead">
-        <h2 class="jc-h2">Skills we read from this job</h2>
-        <p class="jc-method" id="jcMethod"></p>
-        <div id="jcChips"></div>
-        <div class="jc-add">
-          <label class="ms-sr" for="jcAddSkill">Add a skill</label>
-          <input class="input" id="jcAddSkill" placeholder="Add a skill the job asks for" autocomplete="off" />
-          <button class="btn" id="jcAddBtn" type="button">Add</button>
-          <button class="btn primary" id="jcRescoreBtn" type="button">Re-score</button>
-        </div>
-        <p class="jc-warn" id="jcWarnings"></p>
-      </div>
-
-      <div id="jcScore"></div>
-    </section>
-
+    <!-- ------------------------------------------------------- history -->
     <section class="jc-history">
       <h2 class="jc-h2">Recent checks</h2>
-      <p class="muted" style="margin: 0 0 16px;">The last ten jobs you checked. Nothing here is an application.</p>
+      <p class="jc-hist-note">We keep only the score, not the job text.</p>
       <div id="jcHistory"></div>
     </section>
   </div>
@@ -108,28 +181,59 @@
     let required = [];
     let bonus = [];
     let lastJd = null;
-    let lastTitle = '';
-    let lastCompany = '';
+    // What the server last told us, so the delta line and "unchanged?" check have
+    // something to compare against. Page memory only; nothing is persisted.
+    let lastResult = null;
+    let lastScore = null;
     let busy = false;
+    let dirty = false;
+
+    const EXAMPLE_JD = [
+      'Senior Java Backend Engineer',
+      '',
+      'We are looking for a backend engineer to join the payments platform team.',
+      '',
+      'What you will do',
+      '- Design and build REST services in Java and Spring Boot',
+      '- Work with MySQL and PostgreSQL, and keep queries fast',
+      '- Package and deploy services with Docker and Kubernetes on AWS',
+      '',
+      'Requirements',
+      '- Strong knowledge of Java and Spring Boot',
+      '- Experience with relational databases (MySQL or PostgreSQL)',
+      '- Hands-on experience with Docker and Kubernetes',
+      '- 5+ years of professional backend experience',
+      "- Bachelor's degree in Computer Science or a related field",
+      '',
+      'Nice to have',
+      '- React or JavaScript for internal tooling',
+      '- Python for scripting and analysis',
+      '',
+      'We offer a friendly team, a real budget for learning, and flexible hours.'
+    ].join('\n');
 
     // ------------------------------------------------------------ char counter
 
     function updateCounter() {
-      const text = $('jdText').value || '';
-      const n = text.length;
+      const n = ($('jdText').value || '').length;
       const el = $('jdCounter');
       el.textContent = n.toLocaleString() + ' / ' + MAX_CHARS;
-      el.classList.toggle('jc-over', n > MAX_CHARS);
-      el.classList.toggle('jc-near', n > MAX_CHARS * 0.9 && n <= MAX_CHARS);
+      const atLimit = n >= MAX_CHARS;
+      el.classList.toggle('jc-over', atLimit);
+      el.classList.toggle('jc-near', n >= MAX_CHARS * 0.9 && !atLimit);
+      // Over the limit the request would be rejected, so do not offer it.
+      $('checkBtn').disabled = busy || atLimit;
     }
-    $('jdText').addEventListener('input', updateCounter);
-    updateCounter();
 
     // ----------------------------------------------------------------- errors
 
-    function showError(msg) {
+    function showError(msg, opts) {
       const el = $('jdError');
-      el.textContent = msg;
+      if (opts && opts.login) {
+        el.innerHTML = escapeHtml(msg) + ' <a href="/login.html">Log in again</a>';
+      } else {
+        el.textContent = msg;
+      }
       el.hidden = false;
     }
     function clearError() {
@@ -138,11 +242,82 @@
       el.hidden = true;
     }
 
+    /** 400 / 401 / 403 / 429 / 500 all say something a person can act on. */
+    function friendlyMessage(err) {
+      const msg = (err && err.message) ? String(err.message) : '';
+      const status = (err && err.status) ? err.status : 0;
+      if (status === 401 || /not authenticated/i.test(msg)) {
+        return { text: 'Your session timed out. Log in again to check a job.', login: true };
+      }
+      if (status === 403 || /requires role/i.test(msg)) {
+        return { text: 'Checking a job is a job-seeker feature.' };
+      }
+      if (status === 429 || /10 jobs per hour/i.test(msg)) {
+        return { text: 'You have checked 10 jobs this hour. Try again later — the count resets an hour after your first check.' };
+      }
+      if (/upload your resume/i.test(msg)) {
+        return { text: 'Upload your resume first — there is nothing to score yet.', login: false };
+      }
+      if (!msg) return { text: 'Something went wrong. Please try again.' };
+      return { text: msg };
+    }
+
+    // -------------------------------------------------------------- loading
+
+    const LOAD_STEPS = [
+      'Reading the job...',
+      'Comparing with your resume...',
+      'Working out your score...'
+    ];
+    let loadTimer = null;
+
+    function startLoading() {
+      $('jcLoading').hidden = false;
+      $('jcEmptyState').hidden = true;
+      $('jcResult').hidden = true;
+      let i = 0;
+      $('jcLoadStep').textContent = LOAD_STEPS[0];
+      const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduced) return;   // no animation, no timers: just the first line
+      loadTimer = setInterval(() => {
+        i = Math.min(i + 1, LOAD_STEPS.length - 1);
+        $('jcLoadStep').textContent = LOAD_STEPS[i];
+      }, 2500);
+    }
+    function stopLoading() {
+      if (loadTimer) { clearInterval(loadTimer); loadTimer = null; }
+      $('jcLoading').hidden = true;
+    }
+
     // --------------------------------------------------------------- the call
+
+    function currentTitle() {
+      const typed = ($('jdTitle').value || '').trim();
+      if (typed) return typed;
+      // The server applies the same rule, so the two can never disagree.
+      const text = (lastJd != null && dirtyVsServer()) ? lastJd : ($('jdText').value || '');
+      const firstLine = firstLineOf(text);
+      return firstLine || '';
+    }
+
+    /** True when the description on screen differs from the one last scored. */
+    function dirtyVsServer() {
+      return lastJd != null && ($('jdText').value || '') === lastJd;
+    }
+
+    function firstLineOf(text) {
+      if (!text) return '';
+      for (const raw of String(text).split(/\r?\n/)) {
+        const line = (raw || '').trim().replace(/^[#>*\-\s]+/, '').trim();
+        if (line) return line.length <= 60 ? line : line.slice(0, 60).trim();
+      }
+      return '';
+    }
 
     async function runCheck(useOverrides) {
       if (busy) return;
       const jdText = (lastJd != null && useOverrides) ? lastJd : ($('jdText').value || '');
+      // Title/company always come from the form, never from an earlier response.
       const title = ($('jdTitle').value || '').trim();
       const company = ($('jdCompany').value || '').trim();
 
@@ -152,8 +327,14 @@
         $('jdText').focus();
         return;
       }
-      if (!useOverrides && jdText.trim().length < 80) {
-        showError('That is too short to be a job description. Paste at least 80 characters.');
+      const min = 80;
+      if (jdText.trim().length < min) {
+        showError('That is too short to be a job description. Paste at least ' + min + ' characters.');
+        $('jdText').focus();
+        return;
+      }
+      if (MAX_CHARS && jdText.length > MAX_CHARS) {
+        showError('That is too long. Paste at most ' + MAX_CHARS.toLocaleString() + ' characters.');
         $('jdText').focus();
         return;
       }
@@ -167,99 +348,97 @@
       busy = true;
       $('checkBtn').disabled = true;
       $('jcRescoreBtn').disabled = true;
-      $('jcLoading').hidden = !useOverrides;
-      if (useOverrides) $('jcScore').classList.add('jc-dim');
+      startLoading();
       try {
-        const r = (await api.post('/api/seeker/jd-check', body)).data;
+        const r = (await api.post('/api/seeker/jd-check', body, { quiet: true })).data;
         lastJd = jdText;
-        lastTitle = title;
-        lastCompany = company;
-        renderResult(r);
+        const before = (useOverrides && lastScore != null) ? lastScore : null;
+        renderResult(r, before);
+        lastScore = Number(r.totalScore);
         loadHistory();
       } catch (err) {
-        showError(friendlyError(err));
+        stopLoading();
+        // Restore whatever was there before the attempt.
+        if (lastResult) { $('jcResult').hidden = false; } else { $('jcEmptyState').hidden = false; }
+        const f = friendlyMessage(err);
+        // The "no skills found" 400 is an invitation, not a dead end: open the
+        // editor with an empty list and say it ONCE, inline, nowhere else.
+        if (/could not find any skills/i.test(String(err && err.message || ''))) {
+          showNoSkillsPanel(String(err.message));
+        } else {
+          showError(f.text, f);
+        }
       } finally {
         busy = false;
-        $('checkBtn').disabled = false;
-        $('jcRescoreBtn').disabled = false;
-        $('jcLoading').hidden = true;
-        $('jcScore').classList.remove('jc-dim');
+        stopLoading();
+        updateCounter();
+        $('checkBtn').disabled = busy || ($('jdText').value || '').length >= MAX_CHARS;
       }
     }
 
     /**
-     * Shown when the job description had no recognisable skills. We still want
-     * the reader to make progress, so the chip editor opens with an empty list
-     * and they can type the skills themselves.
+     * No recognisable skills: one inline panel with the explanation, the editor
+     * already open, and nothing else on screen repeating it.
      */
-    function showSkillEditor() {
+    function showNoSkillsPanel(message) {
       required = [];
       bonus = [];
-      renderChips();
+      dirty = false;
+      renderEditorChips();
       $('jcMethod').textContent = 'No skills found yet';
+      $('jcMethod').classList.remove('jc-method-busy');
       $('jcWarnings').textContent = '';
+      $('jcWarnings').hidden = true;
+      $('jcDelta').innerHTML = '';
+      $('jcEmptyState').hidden = true;
       $('jcResult').hidden = false;
-      $('jcScore').hidden = true;
-      $('jdError').hidden = true;
+      $('jcHero').hidden = true;
+      $('jcAgainst').hidden = true;
+      $('jcBody').innerHTML = '<p class="muted">' + escapeHtml(message) + '</p>';
+      setEditorOpen(true);
       $('jcAddSkill').focus();
-    }
-
-    /** 400 / 401 / 403 / 429 / 500 all say something a person can act on. */
-    function friendlyError(err) {
-      const msg = (err && err.message) ? String(err.message) : '';
-      if (!msg) return 'Something went wrong. Please try again.';
-      if (/not authenticated/i.test(msg)) return 'Your session timed out. Log in again to check a job.';
-      if (/requires role/i.test(msg)) return 'Checking a job is a job-seeker feature.';
-      if (/upload your resume/i.test(msg)) return 'Upload your resume first — there is nothing to score yet.';
-      // The one 400 that is really an invitation: we found no skills, so ask
-      // for them. Opening the editor beats a dead end.
-      if (/could not find any skills/i.test(msg)) {
-        showSkillEditor();
-        return msg;
-      }
-      return msg;
     }
 
     // ------------------------------------------------------------- rendering
 
-    function renderResult(r) {
+    function renderResult(r, scoreBefore) {
       const ex = r.extracted || {};
       const display = r.display || {};
-      $('jcScore').hidden = false;
+      const total = Math.round(Number(r.totalScore) || 0);
 
-      // 1. What we read. Editable, because a parser will sometimes miss one.
-      required = (ex.requiredSkills || []).slice();
-      bonus = (ex.bonusSkills || []).slice();
-      renderChips();
+      $('jcEmptyState').hidden = true;
+      $('jcResult').hidden = false;
+      $('jcHero').hidden = false;
+      $('jcAgainst').hidden = false;
 
-      // Say what actually happened. "Parsed by keyword rules" is only honest
-      // when the AI was never going to be used; if it was configured and did not
-      // answer in time, the reader deserves to know the reading was weaker and
-      // that they can fix it in one step.
-      const methodEl = $('jcMethod');
-      if (ex.parseMethod === 'ai') {
-        methodEl.textContent = 'Parsed by AI';
-        methodEl.classList.remove('jc-method-busy');
-      } else if (ex.parseMethod === 'manual') {
-        methodEl.textContent = 'Skills you edited';
-        methodEl.classList.remove('jc-method-busy');
-      } else if (ex.aiConfigured) {
-        methodEl.textContent = 'The AI was busy, so we read this job with keyword rules. '
-          + 'Add any missing skill below and re-score.';
-        methodEl.classList.add('jc-method-busy');
-      } else {
-        methodEl.textContent = 'Parsed by keyword rules';
-        methodEl.classList.remove('jc-method-busy');
-      }
+      // ---- 1. hero: number, label, one sentence
+      $('jcHeroScore').textContent = String(total);
+      const labelText = display.label || matchLabel(total);
+      const labelEl = $('jcHeroLabel');
+      labelEl.textContent = labelText;
+      labelEl.className = 'ms-label jc-hero-label ms-label-' + matchLabelKey(total);
+      const signals = [];
+      const must = display.mustHave || {};
+      const nice = display.niceToHave || {};
+      if (must.total) signals.push(must.matched + ' of ' + must.total + ' required skills');
+      if (nice.total) signals.push(nice.matched + ' of ' + nice.total + ' bonus skills');
+      $('jcHeroSignals').textContent = signals.join(' · ');
+      $('jcHeroHeading').textContent = oneSentence(labelText, display.companyName, total);
 
-      const warnings = ex.warnings || [];
-      $('jcWarnings').textContent = warnings.length ? warnings.join(' ') : '';
-      $('jcWarnings').hidden = !warnings.length;
+      // ---- change line (page memory only)
+      $('jcDelta').innerHTML = deltaHtml(scoreBefore, total);
 
-      // 2. The score, rendered by the same module the My Scores page uses.
-      //    The reply carries the record flat (totalScore, ruleScore, explanation,
-      //    matchedSkills, ...), so there is nothing to unpack.
-      const scoreRecord = {
+      // ---- 2. scored against
+      const resume = r.resume || {};
+      const name = resume.fileName ? escapeHtml(resume.fileName) : 'your current resume';
+      const when = resume.uploadedAt ? formatDate(resume.uploadedAt) : '';
+      $('jcAgainst').innerHTML = 'Scored against: <b>' + name + '</b>'
+        + (when ? ' · updated ' + escapeHtml(when) : '')
+        + ' · <a href="/pages/seeker-resume.html">See your resume</a>';
+
+      // ---- 3-5. shared panels: skills first (each chip says matched/missing in
+      // words as well as colour), then AI findings, recommendations, the maths.
+      const record = {
         totalScore: r.totalScore,
         ruleScore: r.ruleScore,
         semanticScore: r.semanticScore,
@@ -268,28 +447,82 @@
         matchedSkills: r.matchedSkills || {},
         missingSkills: r.missingSkills || {}
       };
-      const company = display.companyName || lastCompany || '';
-      $('jcScore').innerHTML =
-        ScoreView.headerHtml(scoreRecord, display, {
-          eyebrow: company ? escapeHtml(company) : ''
-        }) +
-        ScoreView.bodyHtml(scoreRecord, display, { simulator: false });
+      $('jcBody').innerHTML = ScoreView.bodyHtml(record, display, { simulator: false });
 
-      $('jcResult').hidden = false;
-      $('jcResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      // ---- 6. editor state
+      required = (ex.requiredSkills || []).slice();
+      bonus = (ex.bonusSkills || []).slice();
+      dirty = false;
+      renderEditorChips();
+
+      const methodEl = $('jcMethod');
+      let methodText;
+      let openEditor;
+      let busyNote = false;
+      if (ex.parseMethod === 'ai') {
+        methodText = 'Parsed by AI';
+        openEditor = false;
+      } else if (ex.parseMethod === 'manual') {
+        methodText = 'Skills you edited';
+        openEditor = false;
+      } else if (ex.aiConfigured) {
+        methodText = 'The AI was busy, so we read this job with keyword rules. '
+          + 'Add any missing skill below and re-score.';
+        openEditor = true;
+        busyNote = true;
+      } else {
+        methodText = 'Parsed by keyword rules';
+        openEditor = false;
+      }
+      methodEl.textContent = methodText;
+      methodEl.classList.toggle('jc-method-busy', busyNote);
+      setEditorOpen(openEditor);
+
+      const warnings = ex.warnings || [];
+      $('jcWarnings').textContent = warnings.length ? warnings.join(' ') : '';
+      $('jcWarnings').hidden = !warnings.length;
+      $('jcDup').hidden = true;
+
+      lastResult = r;
+      $('jcHistory').dataset.hasResult = '1';
+
+      // Focus the result heading so a screen reader announces the new score.
+      $('jcHeroHeading').focus({ preventScroll: true });
     }
 
-    function renderChips() {
-      const chip = (skill, list, cls) => `
-        <span class="jc-chip ${cls}">${escapeHtml(skill)}
+    function oneSentence(labelText, company, total) {
+      const where = company ? ' at ' + company : '';
+      if (labelText === 'Strong match') return 'Strong match' + where + ' — your resume covers most of what this job asks for.';
+      if (labelText === 'Good match') return 'Good match' + where + ' — a few gaps worth closing before you apply.';
+      if (labelText === 'Fair match') return 'Fair match' + where + ' — there are real gaps here, but they look fixable.';
+      return 'Weak match' + where + ' — this job asks for more than your resume shows right now.';
+    }
+
+    function deltaHtml(before, now) {
+      if (before == null || !Number.isFinite(before)) return '';
+      const d = now - before;
+      if (d === 0) {
+        return '<span class="jc-delta jc-delta-same">Before ' + before + ' → Now ' + now
+          + ' (no change)</span>';
+      }
+      const cls = d > 0 ? 'jc-delta-up' : 'jc-delta-down';
+      const sign = d > 0 ? '+' : '−';
+      return '<span class="jc-delta ' + cls + '">Before ' + before + ' → Now ' + now
+        + ' (' + sign + Math.abs(d) + ')</span>';
+    }
+
+    /** The editor's chips are neutral on purpose: colour only means match status. */
+    function renderEditorChips() {
+      const chip = (skill, list) => `
+        <span class="jc-edit-chip">${escapeHtml(skill)}
           <button type="button" class="jc-x" data-list="${list}" data-skill="${escapeHtml(skill)}"
-                  aria-label="Remove ${escapeHtml(skill)}" title="Remove">×</button>
+                  aria-label="Remove ${escapeHtml(skill)}" title="Remove ${escapeHtml(skill)}">×</button>
         </span>`;
       const req = required.length
-        ? required.map(s => chip(s, 'required', 'jc-chip-req')).join('')
+        ? required.map(s => chip(s, 'required')).join('')
         : '<span class="muted">No required skills yet — add one below.</span>';
       const bon = bonus.length
-        ? bonus.map(s => chip(s, 'bonus', 'jc-chip-bon')).join('')
+        ? bonus.map(s => chip(s, 'bonus')).join('')
         : '<span class="muted">None.</span>';
       $('jcChips').innerHTML = `
         <div class="jc-chip-row">
@@ -306,9 +539,21 @@
           const list = btn.dataset.list === 'required' ? required : bonus;
           const at = list.indexOf(btn.dataset.skill);
           if (at >= 0) list.splice(at, 1);
-          renderChips();
+          markDirty();
+          renderEditorChips();
         });
       });
+    }
+
+    function markDirty() {
+      dirty = true;
+      $('jcRescoreBtn').disabled = false;
+    }
+
+    function setEditorOpen(open) {
+      const el = $('jcEditor');
+      if (open) el.setAttribute('open', '');
+      else el.removeAttribute('open');
     }
 
     // ---------------------------------------------------------------- history
@@ -340,6 +585,8 @@
             </div>`;
           return;
         }
+        // Not clickable: the server keeps the score, not the text, so there is
+        // nothing to reopen. The note above the list says so.
         box.innerHTML = rows.map(r => `
           <div class="jc-hist-row">
             <div class="jc-hist-main">
@@ -361,10 +608,19 @@
       if (!iso) return '';
       const d = new Date(iso);
       if (isNaN(d.getTime())) return '';
-      return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+      return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
     }
 
     // ---------------------------------------------------------------- wiring
+
+    $('jdText').addEventListener('input', () => { updateCounter(); });
+    $('jdText').addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        if (!busy) runCheck(false);
+      }
+    });
+    updateCounter();
 
     $('checkBtn').addEventListener('click', () => runCheck(false));
 
@@ -373,18 +629,57 @@
         showError('Check a job description first — there is nothing to re-score yet.');
         return;
       }
+      if (!dirty) return;   // the button is disabled in this state anyway
       runCheck(true);
+    });
+
+    $('exampleBtn').addEventListener('click', () => {
+      $('jdText').value = EXAMPLE_JD;
+      if (!$('jdTitle').value.trim()) $('jdTitle').value = 'Senior Java Backend Engineer';
+      if (!$('jdCompany').value.trim()) $('jdCompany').value = 'TechCorp';
+      clearError();
+      updateCounter();
+      $('jdText').focus();
+    });
+
+    $('clearBtn').addEventListener('click', () => {
+      $('jdText').value = '';
+      $('jdTitle').value = '';
+      $('jdCompany').value = '';
+      required = []; bonus = []; lastJd = null; lastResult = null; lastScore = null;
+      dirty = false;
+      $('jdRescoreBtn').disabled = true;
+      $('jcResult').hidden = true;
+      $('jcDelta').innerHTML = '';
+      $('jcBody').innerHTML = '';
+      $('jcChips').innerHTML = '';
+      $('jcEmptyState').hidden = false;
+      $('jcDup').hidden = true;
+      clearError();
+      updateCounter();
+      $('jdText').focus();
     });
 
     function addSkill() {
       const input = $('jcAddSkill');
       const skill = (input.value || '').trim();
+      const dup = $('jcDup');
       if (!skill) { input.focus(); return; }
       const exists = required.concat(bonus)
         .some(s => s.toLowerCase() === skill.toLowerCase());
-      if (!exists) required.push(skill);
+      if (exists) {
+        // Said inline, next to the field, instead of silently doing nothing.
+        dup.textContent = '“' + skill + '” is already in the list.';
+        dup.hidden = false;
+        input.select();
+        return;
+      }
+      dup.hidden = true;
+      required.push(skill);
       input.value = '';
-      renderChips();
+      markDirty();
+      renderEditorChips();
+      input.focus();
     }
     $('jcAddBtn').addEventListener('click', addSkill);
     $('jcAddSkill').addEventListener('keydown', (e) => {

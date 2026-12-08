@@ -1,15 +1,21 @@
 // ResuMatch shared client-side helpers
 
 const api = {
-  async request(method, url, body, isForm) {
-    const opts = { method, credentials: 'same-origin', headers: {} };
+  /**
+   * @param {object} [opts] { quiet: true } suppresses the automatic toast, for
+   *   pages that render the failure inline instead (Check a job). Showing both
+   *   is the duplicate popup that made a single error look like two.
+   */
+  async request(method, url, body, isForm, opts) {
+    const quiet = !!(opts && opts.quiet);
+    const fetchOpts = { method, credentials: 'same-origin', headers: {} };
     if (body && !isForm) {
-      opts.headers['Content-Type'] = 'application/json';
-      opts.body = JSON.stringify(body);
+      fetchOpts.headers['Content-Type'] = 'application/json';
+      fetchOpts.body = JSON.stringify(body);
     } else if (body && isForm) {
-      opts.body = body;
+      fetchOpts.body = body;
     }
-    const r = await fetch(url, { ...opts, cache: 'no-store' });
+    const r = await fetch(url, { ...fetchOpts, cache: 'no-store' });
     let data = null;
     try { data = await r.json(); } catch (_) { data = { success: false, message: 'Bad response' }; }
     if (!r.ok || (data && data.success === false)) {
@@ -17,20 +23,24 @@ const api = {
       // If the server says the session's user no longer exists, the cookie
       // is stale (e.g. admin wiped the data and got re-created). Send the
       // user back to the login page so they can re-authenticate.
+      const err = new Error(msg);
+      // The status travels with the error so a page can say "try again in a
+      // minute" for 429 without re-parsing the message.
+      err.status = r.status;
       if (r.status === 401 || /user not found|session|unauthor/i.test(msg)) {
-        toast('Your session expired. Please sign in again.', 'err');
+        if (!quiet) toast('Your session expired. Please sign in again.', 'err');
         // Send the user back to the home page — it has all three login links
         // (seeker / recruiter / admin) so they can pick the right one.
         setTimeout(() => { window.location.href = '/'; }, 600);
-        throw new Error(msg);
+        throw err;
       }
-      toast(msg, 'err');
-      throw new Error(msg);
+      if (!quiet) toast(msg, 'err');
+      throw err;
     }
     return data;
   },
-  get(url) { return this.request('GET', url); },
-  post(url, body) { return this.request('POST', url, body, false); },
+  get(url, opts) { return this.request('GET', url, null, false, opts); },
+  post(url, body, opts) { return this.request('POST', url, body, false, opts); },
   put(url, body) { return this.request('PUT', url, body, false); },
   patch(url, body) { return this.request('PATCH', url, body, false); },
   del(url) { return this.request('DELETE', url); },

@@ -74,6 +74,9 @@ public class JdCheckController {
         out.put("display", result.display());
         out.put("extracted", result.extracted());
         out.put("score", result.score());
+        // What it was scored against: file name and upload date, both read from
+        // rows that already existed.
+        out.put("resume", result.resume());
         // Flat as well, so the page can hand the record straight to the shared
         // renderer without unpacking it first.
         out.putAll(result.score());

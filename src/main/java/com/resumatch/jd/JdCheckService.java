@@ -127,8 +127,22 @@ public class JdCheckService {
 
     // ---------------------------------------------------------------- inputs
 
+    /** The things the page says about the resume it scored against. */
+    public record ResumeContext(ResumeExtractionEntity extraction, String fileName, String uploadedAt) {
+    }
+
     /** The seeker's current resume text, or null when they have not uploaded one. */
     public ResumeExtractionEntity currentResume(Long seekerId) {
+        ResumeContext ctx = currentResumeContext(seekerId);
+        return ctx == null ? null : ctx.extraction();
+    }
+
+    /**
+     * The current resume, plus the file name and upload date the result page
+     * shows. Everything here already exists in the database - nothing is invented.
+     * Returns null when the seeker has no resume at all.
+     */
+    public ResumeContext currentResumeContext(Long seekerId) {
         ResumeEntity resume = resumeRepo.findFirstBySeekerId(seekerId).orElse(null);
         if (resume == null) {
             return null;
@@ -138,7 +152,45 @@ public class JdCheckService {
         if (version == null) {
             return null;
         }
-        return extractionRepo.findFirstByResumeVersionIdOrderByCreatedAtDesc(version.id).orElse(null);
+        ResumeExtractionEntity ex = extractionRepo
+                .findFirstByResumeVersionIdOrderByCreatedAtDesc(version.id).orElse(null);
+        if (ex == null) {
+            return null;
+        }
+        String uploadedAt = version.uploadedAt == null ? null : version.uploadedAt.toString();
+        return new ResumeContext(ex, displayFileName(version.originalFileName), uploadedAt);
+    }
+
+    /**
+     * The file name as a person wrote it.
+     *
+     * <p>Demo rows (and the storage-safe name written by the seeder) carry a
+     * leading {@code System.currentTimeMillis()_} prefix so two uploads of
+     * "resume.pdf" cannot collide on disk. That number is storage plumbing, not
+     * information, and showing it back to the seeker looks like a bug.</p>
+     */
+    static String displayFileName(String stored) {
+        if (stored == null || stored.isBlank()) {
+            return null;
+        }
+        String name = stored.trim();
+        int underscore = name.indexOf('_');
+        // Epoch milliseconds are 13 digits; 10 is a generous floor. A four-digit
+        // year ("2025_cv.pdf") is part of the name, not plumbing.
+        if (underscore >= 10 && underscore <= 20) {
+            String prefix = name.substring(0, underscore);
+            boolean allDigits = !prefix.isEmpty();
+            for (int i = 0; i < prefix.length(); i++) {
+                if (!Character.isDigit(prefix.charAt(i))) { allDigits = false; break; }
+            }
+            if (allDigits) {
+                String rest = name.substring(underscore + 1).replace('_', ' ');
+                if (!rest.isBlank()) {
+                    return rest;
+                }
+            }
+        }
+        return name;
     }
 
     // ----------------------------------------------------------------- check
@@ -147,7 +199,13 @@ public class JdCheckService {
     public record CheckResult(Map<String, Object> display,
                               Map<String, Object> extracted,
                               Map<String, Object> score,
-                              Long checkId) {
+                              Long checkId,
+                              Map<String, Object> resume) {
+        /** Convenience for callers that do not care about the resume block. */
+        public CheckResult(Map<String, Object> display, Map<String, Object> extracted,
+                           Map<String, Object> score, Long checkId) {
+            this(display, extracted, score, checkId, Map.of());
+        }
     }
 
     /**
@@ -164,10 +222,11 @@ public class JdCheckService {
         if (problem != null) {
             throw new BadRequest(problem);
         }
-        ResumeExtractionEntity ex = currentResume(seekerId);
-        if (ex == null) {
+        ResumeContext resumeContext = currentResumeContext(seekerId);
+        if (resumeContext == null) {
             throw new BadRequest("Upload your resume first");
         }
+        ResumeExtractionEntity ex = resumeContext.extraction();
 
         // ---- 1. what does this job ask for? ----
         boolean overridden = overridesRequired != null || overridesBonus != null;
@@ -175,6 +234,10 @@ public class JdCheckService {
         if (overridden) {
             // The seeker edited the chips by hand, so there is nothing to parse
             // and no AI call to make. Their list is the truth for this run.
+            //
+            // Title and company are taken from THIS request only. An earlier
+            // check's title must never leak into a re-score: the description may
+            // have been replaced, and history would then show the wrong job.
             parsed = new ParsedJob();
             parsed.title = blankToNull(title);
             parsed.company = blankToNull(company);
@@ -187,11 +250,28 @@ public class JdCheckService {
             parsed.sanitise();
         } else {
             parsed = parserService.parse(jdText, title, company);
+            // The parser may fill a title from the advert; the field the seeker
+            // typed is more specific, so it wins.
+            String typed = blankToNull(title);
+            if (typed != null && parsed != null) {
+                parsed.title = typed;
+            }
+            String typedCompany = blankToNull(company);
+            if (parsed != null) {
+                // An empty company field means "no company" for THIS run; it must
+                // not fall back to whatever an earlier request used.
+                parsed.company = typedCompany;
+            }
         }
         if (parsed.title == null) {
             // Better a title the seeker recognises than "Untitled job" four times
             // in a row: the first line of an advert is almost always its name.
+            // Always derived from the CURRENT text, so a re-score cannot inherit
+            // the previous description's title.
             parsed.title = titleFromText(jdText);
+        }
+        if (parsed.company != null && parsed.company.isBlank()) {
+            parsed.company = null;
         }
 
         // A job description with no skill we recognise cannot be scored in any
@@ -237,6 +317,13 @@ public class JdCheckService {
         // things to say and lead to different next steps.
         extracted.put("aiConfigured", parserService != null && parserService.aiInUse());
 
+        // ---- 3b. what this was scored against ----
+        // Every value here already existed; the page only ever had the score.
+        Map<String, Object> resume = new LinkedHashMap<>();
+        resume.put("fileName", resumeContext.fileName());
+        resume.put("uploadedAt", resumeContext.uploadedAt());
+        resume.put("resumeVersionId", ex.resumeVersionId);
+
         // ---- 4. plain fields the page needs to draw the same panels ----
         // Same names the My Scores endpoint uses, so /js/score-view.js can be
         // handed either payload without a second code path.
@@ -252,7 +339,7 @@ public class JdCheckService {
         // ---- 5. record that it happened (and nothing else) ----
         JdCheckEntity row = record(seekerId, jdText, parsed, out.total);
 
-        return new CheckResult(display, extracted, score, row == null ? null : row.id);
+        return new CheckResult(display, extracted, score, row == null ? null : row.id, resume);
     }
 
     // --------------------------------------------------------------- history

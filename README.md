@@ -33,7 +33,7 @@ A zero-cost, full-stack recruitment platform that helps job seekers improve resu
 - Track application status with a full audit trail
 - **Download PDF ATS report**
 - **Version comparison** — see what changed between two resume versions and the score delta
-- **Check a job** — paste any job description, with no application involved, and get the same company-specific score you would get after applying. The page shows the skills it read, lets you correct them, and re-scores instantly
+- **Check a job** — paste any job description, with no application involved, and get the same company-specific score you would get after applying. The score comes first, the skills it read sit underneath, and anything it got wrong is two clicks from being fixed
 
 ### For recruiters
 

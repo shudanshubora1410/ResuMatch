@@ -3,7 +3,7 @@
 **Feature:** "Check a job" — paste any job description and get the same score you would get after applying, without applying.
 
 **Branch:** `feature/v2-upgrade`, on top of the Phase 2e commit `6d2142c`, plus 3b on top of the Phase 3 commit `93a2346`.
-**Tests:** 307 total. Phase 3 added 62, Phase 3b added 28. `mvn clean package` is green.
+**Tests:** 313 total. Phase 3 added 62, Phase 3b added 28, Phase 3c added 6. `mvn clean package` is green.
 **Scoring:** untouched. Not one formula, weight, threshold or clamp was changed. If you are checking that claim, the diff for this phase does not include `CompanyScoreService`, `AtsWeights`, `HybridScoreService` or `GeneralScoreService` — except for the transient entry point added to `ApplicationService`, which calls the existing code and does not modify it.
 
 ---
@@ -137,6 +137,38 @@ Because it is tested at three levels. `TimeBudgetTest` drives the arithmetic wit
 **Q: Why pause a provider at all? Isn't that just another cache of bad news?**
 
 A 403 is not bad luck, it is a wrong key — and the old code asked it again on every click, waited, logged, and failed, forever. Pausing it for five minutes turns "every action is slow and broken" into "one action is slow, the rest are fast". The sixty-second pause is different in kind: it only fires after a provider has already tried its full retry schedule, so it is not a first impression being cached, it is a second one being declined. Both clear on any success, and both are visible on `/api/ai/status` rather than being invisible magic.
+
+## Phase 3c — the page itself
+
+UI and display only. No scoring, parsing, weight or threshold was touched; the diff for this phase does not include `CompanyScoreService`, `HybridScoreService`, `AtsWeights` or the parsers' decision logic.
+
+### The two fixes
+
+**A re-score no longer inherits the previous title.** The old flow sent the title from the form, but the server overrode it with whatever the *parser* found — and a manual re-score reused the text cached from the last check. Now the rule is one line of code and one line of comment: title is the typed field if filled, otherwise the first non-empty line of the **current** description (max 60 characters). Company behaves the same way, and an empty company field means "no company" for this request rather than falling back to an earlier one. Two tests pin it: a re-score onto a different advert must change the row's title, and a re-score with a blank company must clear it.
+
+**The "no skills found" message appears once.** It used to be both a toast (from the shared `api` helper, which toasts every failure) and an inline line. `api` now takes an options object with `quiet: true`, which suppresses the toast for pages that render errors inline; Check-a-job uses it for its one call. The panel also carries the explanation itself, so the page says the sentence exactly once, opens the editor, and focuses the add-skill field.
+
+### The layout
+
+Two columns above 1000 px: input on the left, result on the right, sticky under the nav so the score stays visible while the description is being read. History sits below both. Under 1000 px it collapses to one column with the input first. The sticky behaviour is deliberately inside a `min-width: 1000px` query, so a tall result on a short laptop screen scrolls rather than pinning itself off the bottom.
+
+### The result order
+
+Score first, because a seeker who already knows the number does not need to scroll to it. Big number, label chip, and one plain sentence that says what that label means in context. Then the "Scored against" line — the resume file name and upload date, both read from rows that already existed (`resume_versions.original_file_name`, `.uploaded_at`). Nothing was invented for it: if the row has no name, the page says "your current resume". Then the skills (each chip now carries a ✓ or ✕ and a screen-reader label, so colour is never the only signal), AI findings, recommendations, the collapsed "How was this calculated?", and finally the editor.
+
+### The editor
+
+Chips in the editor are **neutral** — grey outline, an × to remove. Red and green appear only in the result, so colour always means match status and never "you are editing". The helper line says what to do, Enter adds a skill, a duplicate is refused with an inline sentence rather than silence, and Re-score stays disabled until something has actually changed. After a re-score a small line above the score reads "Before 94 → Now 78 (−16)" in green, red or grey. That comparison lives in page memory only; nothing about it is persisted or sent anywhere.
+
+### Verified with a real DOM, not just by reading code
+
+No browser binary is available in this environment and installing one (~280 MB) would break the 128 MB workspace cap, so the page was driven through **jsdom** against the **running application**: the real `app.js` and `score-view.js` were injected in browser order, the real inline script ran, and every call went to the real API with a real session cookie. 49 assertions passed across layout, labels, the counter, example/clear, a live check, result order, chips, the editor, duplicates and the delta line. A further 9 assertions checked the responsive rules and overflow risks. Zero JavaScript errors.
+
+That is not the same as looking at it in Chrome — jsdom does not do layout or paint — so the honest statement is: **the DOM and the logic are verified, the pixels are not.**
+
+### One bug the tests caught
+
+A title the seeker typed was being overwritten by the one the parser found in the advert. The typed field is more specific, so it now wins. Without the new test this would have shipped silently: both titles are plausible and only one matches what the person actually entered.
 
 ## What was verified in a real browser / against the running app
 

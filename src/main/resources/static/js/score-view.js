@@ -68,15 +68,20 @@
     }
     var matched = s.matchedSkills || {};
     var missing = s.missingSkills || {};
-    function chipList(list, cls, title) {
+    // Colour must never be the only signal: every chip carries a visible mark
+    // and a screen-reader label saying which side it is on.
+    function chipList(list, cls, title, glyph) {
       return (list || []).map(function (x) {
-        return '<span class="chip ' + cls + '" title="' + title + '">' + escapeHtml(x) + '</span>';
+        return '<span class="chip ' + cls + '" title="' + title + '">' +
+          '<span class="chip-mark" aria-hidden="true">' + glyph + '</span>' +
+          '<span class="ms-sr">' + title + ': </span>' +
+          escapeHtml(x) + '</span>';
       }).join('');
     }
-    var mustHtml = chipList(matched.mustHave, 'match', 'You have this') +
-                   chipList(missing.mustHave, 'miss', 'Missing');
-    var niceHtml = chipList(matched.niceToHave, 'match', 'You have this') +
-                   chipList(missing.niceToHave, 'nice', 'Missing');
+    var mustHtml = chipList(matched.mustHave, 'match', 'You have this', '✓') +
+                   chipList(missing.mustHave, 'miss', 'Missing', '✕');
+    var niceHtml = chipList(matched.niceToHave, 'match', 'You have this', '✓') +
+                   chipList(missing.niceToHave, 'nice', 'Missing', '✕');
 
     return '' +
       '<section class="ms-section">' +
