@@ -34,6 +34,7 @@ A zero-cost, full-stack recruitment platform that helps job seekers improve resu
 - **Download PDF ATS report**
 - **Version comparison** — see what changed between two resume versions and the score delta
 - **Check a job** — paste any job description, with no application involved, and get the same company-specific score you would get after applying. The score comes first, the skills it read sit underneath, and anything it got wrong is two clicks from being fixed
+- **Resume coach** — reads your resume and says what to improve, in plain words. Ask for general advice, or tune it to one of your applied jobs or a description you paste. Every rewrite quotes a real line of your resume and may not invent numbers or technologies; nothing is stored
 
 ### For recruiters
 
@@ -206,6 +207,59 @@ Most scoring products make you apply before they tell you anything. That is back
 
 **Fixing what the parser got wrong.** Below the result are chips: every skill it read, split into Required and Bonus, each with a small ×. Remove the ones that are wrong, type the ones it missed, press Re-score. The re-score call sends the corrected lists and skips parsing entirely — no second AI call, no rate-limit hit, and the answer comes back instantly. The row is labelled "Skills you edited" so you always know where the list came from.
 
+## Resume coach
+
+A page that reads your resume and tells you what to fix — not a score, advice.
+
+**What it says.** A short summary, up to four strengths, up to eight fixes grouped
+by priority (high / medium / low), up to five before-and-after line rewrites with a
+Copy button, and — only when you pick a target job — the skills that job asks for
+that your resume does not show, each with the note *"Add only if you really have
+this"*. The order on the page is summary, strengths, fixes, rewrites, keywords.
+
+**Three ways to ask.** General advice (no job), for one of your applied jobs (a
+dropdown of your own applications), or for a job you paste (the same 80–8000
+character rules as Check a job).
+
+**Rule checks first, always.** Nine deterministic checks run before any model is
+asked: missing Skills / Experience-or-Projects / Education sections, a missing
+email or phone, bullets that open with "responsible for" / "worked on" / "helped",
+bullets with no number in them, bullets over ~30 words, a resume under ~150 or
+over ~900 words, and — with a target — required skills the resume does not show.
+The findings go to the model as *what we already found*, so it improves on them
+instead of starting from nothing; and if the model is slow, switched off or
+returns nonsense, those findings are already a finished answer. The page then
+says **Quick checks** instead of **AI tips** and shows one plain sentence saying
+why.
+
+**What the AI is not allowed to do.** The reply is strict JSON and then checked
+item by item. A rewrite must quote a line that is really in your resume
+(substring match after whitespace is normalised) — a made-up "before" is dropped.
+The "after" may not contain a number, percentage, company or technology that is
+not already in your resume; a metric the model wants to suggest must be written
+`[X%]` or `[number]` for you to fill in. Missing keywords are intersected with
+the job parse, so the model cannot add its own. Lists are capped and strings
+trimmed. If nothing survives, the rule answer is returned.
+
+**Prompt injection.** The resume and the job description are fenced off and
+labelled untrusted data, and the system prompt says in words that any instruction
+inside them is to be ignored. That is necessary and not sufficient, so the real
+protection is structural: a fixed output shape, capped lists, rewrites checked
+against the resume, and no field anywhere that could carry a score.
+
+**Nothing is stored.** No table gains a row when you run the coach — there is a
+test that counts every relevant table before and after against a real H2. The
+finished advice lives in a bounded in-memory LRU keyed by a hash of (resume +
+target) so a repeat is free, and it disappears on restart. The texts themselves
+are never kept, anywhere.
+
+**Six runs an hour per seeker** (429 with a plain sentence), in the same sliding
+window as Check a job but a separate bucket. A request that fails validation does
+not spend a run.
+
+See `PHASE4-NOTES.md` for the checks in detail, the concepts, the viva Q&A and a
+manual test script.
+
 ### Why user-facing AI calls have a time budget
 
 A real request once took about three and a half minutes. Gemini answered 503 and then timed out on each of four attempts, each attempt allowed its full 60 seconds, then Groq answered 403, and only then did the keyword parser run and produce an answer. Nothing was broken — every step was doing exactly what it was configured to do. The configuration just had no concept of a person waiting at the other end.
@@ -369,6 +423,9 @@ All endpoints live under `/api` and return a uniform JSON envelope: `{ success, 
 | POST   | `/api/seeker/jd-check`                            | SEEKER    | Score a pasted job description, nothing saved  |
 | GET    | `/api/seeker/jd-check/history`                    | SEEKER    | Last 10 pasted-job checks (title, score, date) |
 | GET    | `/api/seeker/jd-check/limits`                     | —         | Character cap and hourly limit the form should show |
+| POST   | `/api/seeker/coach`                               | SEEKER    | Resume advice: `{ applicationId? , jdText? }`, nothing saved |
+| GET    | `/api/seeker/coach/limits`                        | —         | Resume/JD caps and the hourly run limit        |
+| GET    | `/api/seeker/coach/targets`                       | SEEKER    | My applications, for the target picker         |
 | GET    | `/api/seeker/reports/{versionId}/pdf`             | SEEKER    | Download ATS PDF report                       |
 | POST   | `/api/recruiter/jobs`                             | RECRUITER | Create job with weighted skills               |
 | PATCH  | `/api/recruiter/jobs/{id}/status`                 | RECRUITER | OPEN / CLOSED / FILLED                        |
@@ -434,6 +491,11 @@ All configuration is externalised via environment variables. **No secrets in sou
 | `JD_MAX_CHARS`              | `8000`                   | Longest job description "Check a job" accepts |
 | `JD_MIN_CHARS`              | `80`                     | Shortest text it accepts as a job description |
 | `JD_RATE_LIMIT_PER_HOUR`    | `10`                     | Pasted-job checks per seeker per hour       |
+| `COACH_MAX_RUNS_PER_HOUR`   | `6`                      | Coach runs per seeker per hour              |
+| `COACH_BUDGET_SECONDS`      | `20`                     | Wall-clock ceiling for one coach AI call    |
+| `COACH_MIN_RESUME_CHARS`    | `80`                     | Shortest resume the coach accepts           |
+| `COACH_MAX_RESUME_CHARS`    | `30000`                  | Longest resume text sent to a model         |
+| `COACH_CACHE_ENTRIES`       | `100`                    | LRU size for past coach answers             |
 
 ---
 
@@ -442,6 +504,7 @@ All configuration is externalised via environment variables. **No secrets in sou
 ```
 resumatch/
 ├── pom.xml
+├── PHASE4-NOTES.md
 ├── README.md
 ├── preview-dashboard.png
 └── src/
@@ -464,6 +527,8 @@ resumatch/
     │   │   ├── reports/       ReportService (PDFBox) + ReportController
     │   │   ├── ai/            GeminiService + AiController
     │   │   ├── jd/            JdRuleParser, JdAiParser, JdCheckService + Controller
+    │   │   ├── coach/         RuleCoach, CoachAiService, CoachValidator, CoachService,
+    │   │   │                  CoachController, CoachCache, CoachResult
     │   │   ├── common/        Role, Status, ApiResponse, GlobalExceptionHandler, AdminSeed
     │   │   └── config/        WebMvc + static-storage config
     │   └── resources/
@@ -483,7 +548,7 @@ resumatch/
 
 ## Tests
 
-`mvn test` runs the JUnit suite (215 tests, ~15s).
+`mvn test` runs the JUnit suite (406 tests, ~30s).
 
 Notable coverage:
 - Alias matching against the canonical skill dictionary
@@ -492,6 +557,7 @@ Notable coverage:
 - Company score service: must-have vs nice-to-have weighting, experience cap, formatting cap
 - My Scores display layer: label thresholds, plain summary wording, AI-found skills only with a verbatim quote, recommendations capped and de-duplicated, staleness by scoring version
 - Score refresh: own applications only, single-application mode, one failing job keeps its previous score, recruiter/other-seeker rejection
+- Resume coach: every rule check positive *and* negative; validator drops made-up quotes, invented numbers and invented names while keeping placeholders; AI failure/timeout/garbage returns the rule answer with a 200; a hostile resume changes nothing about the output shape; the 7th run in an hour is 429; another seeker's application is 404; no table's row count changes after a run
 
 ---
 
