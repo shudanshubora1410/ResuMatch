@@ -1477,3 +1477,122 @@ select.select { background-image: url("data:image/svg+xml;utf8,<svg xmlns='http:
 .chip.miss .chip-mark, .chip.nice .chip-mark { color: var(--danger); }
 .chip.match { border-color: var(--success); }
 .chip.miss { border-color: var(--danger); }
+
+/* ==========================================================================
+   Resume coach (Phase 4) — same two-column bones as Check a job, new blocks
+   ========================================================================== */
+
+/* ---- who is being coached ---- */
+.jc-coach-against { margin: 0; font-size: 0.95rem; display: flex; gap: 6px; flex-wrap: wrap; align-items: baseline; }
+.jc-coach-against b { color: var(--text); font-weight: 600; }
+
+/* ---- target picker: radios that read like choices, not a settings form ---- */
+.jc-target { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); padding: 14px 16px 16px; margin: 0 0 16px; min-width: 0; }
+.jc-target legend { padding: 0 6px; font-size: 0.86rem; color: var(--text-soft); font-weight: 600; }
+.jc-radio { display: flex; gap: 10px; align-items: flex-start; padding: 9px 10px; border-radius: var(--radius-sm); cursor: pointer; }
+.jc-radio:hover { background: var(--surface); }
+.jc-radio input { margin-top: 4px; accent-color: var(--primary); flex: none; }
+.jc-radio span { display: flex; flex-direction: column; min-width: 0; }
+.jc-radio b { font-weight: 600; font-size: 0.94rem; }
+.jc-radio-sub { font-size: 0.82rem; color: var(--muted); }
+.jc-radio:has(input:focus-visible) { outline: 2px solid var(--primary); outline-offset: 2px; }
+.jc-target-body { padding: 6px 10px 10px 32px; }
+.jc-target-body .input { width: 100%; }
+.jc-target-body textarea { resize: vertical; min-height: 120px; }
+.jc-actions-tight { margin-top: 6px; justify-content: flex-end; }
+@media (max-width: 700px) {
+  .jc-target-body { padding-left: 10px; }
+}
+
+/* ---- badge + note ---- */
+.coach-top { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+.coach-badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 0.78rem; font-weight: 600; letter-spacing: 0.02em;
+  padding: 4px 10px; border-radius: 100px; border: 1px solid var(--line-strong);
+  background: var(--surface); color: var(--text-soft);
+}
+.coach-badge-ai { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+.coach-badge-rules { border-color: var(--line-strong); color: var(--muted); }
+.coach-target { font-size: 0.84rem; color: var(--muted); }
+.coach-note {
+  margin: 0 0 12px; padding: 9px 12px; font-size: 0.88rem;
+  border-left: 3px solid var(--warn); background: var(--surface-2);
+  color: var(--text-soft); border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+/* ---- summary: the first thing read, so it gets the size ---- */
+.coach-summary { font-size: 1.02rem; line-height: 1.65; color: var(--text-soft); margin: 0 0 4px; }
+.coach-summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; border-radius: 4px; }
+
+/* ---- strengths ---- */
+.coach-strengths { margin: 0; padding: 0; list-style: none; }
+.coach-strengths li {
+  position: relative; padding: 6px 0 6px 26px; font-size: 0.94rem; color: var(--text-soft);
+}
+.coach-strengths li::before {
+  content: '✓'; position: absolute; left: 0; top: 6px;
+  color: var(--success); font-weight: 700;
+}
+
+/* ---- fixes, grouped by priority ---- */
+.coach-group { margin: 0 0 6px; }
+.coach-group-head {
+  display: flex; align-items: center; gap: 8px;
+  font-family: var(--font-sans); font-size: 0.78rem; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted);
+  margin: 14px 0 6px;
+}
+.coach-group-high .coach-group-head { color: var(--danger); }
+.coach-group-medium .coach-group-head { color: var(--warn); }
+.coach-group-count {
+  font-weight: 600; font-size: 0.72rem; background: var(--bg-2); color: var(--muted);
+  border-radius: 100px; padding: 1px 7px;
+}
+.coach-fix {
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface); padding: 12px 14px; margin-bottom: 8px;
+}
+.coach-fix p { margin: 0; }
+.coach-issue { font-size: 0.94rem; color: var(--text); font-weight: 500; }
+.coach-suggestion { font-size: 0.9rem; color: var(--muted); margin-top: 4px !important; }
+.coach-sec-tag {
+  display: inline-block; font-size: 0.72rem; font-weight: 600; letter-spacing: 0.04em;
+  text-transform: uppercase; color: var(--muted-2); margin-bottom: 2px;
+}
+
+/* ---- before -> after ---- */
+.coach-sub { font-size: 0.85rem; color: var(--muted); margin: -4px 0 12px; }
+.coach-rewrite {
+  display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface);
+  padding: 14px; margin-bottom: 10px; align-items: start;
+}
+.coach-before p, .coach-after p { margin: 4px 0 0; font-size: 0.92rem; line-height: 1.55; }
+.coach-before p { color: var(--muted); }
+.coach-after p { color: var(--text); }
+.coach-side-label {
+  font-size: 0.7rem; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase;
+  color: var(--muted-2);
+}
+.coach-after .coach-side-label { color: var(--success); }
+.coach-arrow { color: var(--muted-2); font-size: 1.2rem; align-self: center; padding-top: 6px; }
+.coach-copy { margin-top: 8px; font-size: 0.8rem; padding: 3px 10px; min-height: 30px; }
+.coach-why {
+  grid-column: 1 / -1; margin: 8px 0 0; font-size: 0.8rem; color: var(--muted-2);
+  border-top: 1px dashed var(--line); padding-top: 6px;
+}
+@media (max-width: 700px) {
+  .coach-rewrite { grid-template-columns: 1fr; }
+  .coach-arrow { justify-self: start; transform: rotate(90deg); padding: 0 0 0 4px; }
+}
+
+/* ---- keywords ---- */
+.coach-keyword-note {
+  font-size: 0.82rem; color: var(--warn); font-weight: 600; margin: -2px 0 8px;
+}
+.coach-keywords { display: flex; flex-wrap: wrap; gap: 8px; }
+.coach-chip { font-size: 0.85rem; }
+
+/* ---- footer promise ---- */
+.coach-foot { margin: 22px 0 0; font-size: 0.8rem; color: var(--muted-2); }

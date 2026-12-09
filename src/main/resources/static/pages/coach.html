@@ -1,0 +1,649 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Resume coach · ResuMatch</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="/css/app.css" />
+</head>
+<body>
+  <nav class="nav">
+    <div class="nav-inner">
+      <a href="/pages/seeker-dashboard.html" class="brand"><div class="brand-mark">R</div> ResuMatch</a>
+      <div class="nav-links">
+        <a href="/pages/seeker-dashboard.html">Dashboard</a>
+        <a href="/pages/seeker-resume.html">Resume</a>
+        <a href="/pages/seeker-jobs.html">Jobs</a>
+        <a href="/pages/seeker-applications.html">Applications</a>
+        <a href="/pages/seeker-scores.html">My scores</a>
+        <a href="/pages/jd-check.html">Check a job</a>
+        <a href="/pages/coach.html" class="active">Resume coach</a>
+        <a href="#" id="logoutBtn" class="btn small">Log out</a>
+        <a href="#" id="notifBell" class="bell" title="Notifications">🔔</a>
+      </div>
+    </div>
+  </nav>
+
+  <div class="container">
+    <div class="toolbar jc-toolbar">
+      <div>
+        <p class="eyebrow">Resume coach</p>
+        <h1 style="margin:0">What to fix in your resume</h1>
+        <p class="muted jc-sub">Straight advice on your resume, in plain words. Pick a job if you want
+          the advice tuned to it. Nothing you paste here is saved.</p>
+      </div>
+    </div>
+
+    <div class="jc-layout">
+      <!-- ---------------------------------------------------------- input -->
+      <div class="jc-col-input">
+        <ol class="jc-steps" aria-label="How this works">
+          <li class="jc-step"><span class="jc-step-num" aria-hidden="true">1</span>
+            <span class="jc-step-text">Pick a job (or none)</span></li>
+          <li class="jc-step"><span class="jc-step-num" aria-hidden="true">2</span>
+            <span class="jc-step-text">Get honest tips</span></li>
+          <li class="jc-step"><span class="jc-step-num" aria-hidden="true">3</span>
+            <span class="jc-step-text">Fix the resume</span></li>
+        </ol>
+
+        <section class="jc-form" aria-labelledby="coachFormHeading">
+          <h2 class="ms-sr" id="coachFormHeading">Coaching setup</h2>
+
+          <!-- Which resume -->
+          <div class="jc-field jc-full">
+            <p class="jc-coach-against" id="coachAgainst">
+              <span class="muted">Coaching your resume:</span>
+              <b id="coachFileName">loading…</b>
+            </p>
+          </div>
+
+          <!-- Target picker -->
+          <fieldset class="jc-target">
+            <legend class="jc-label">What should the advice be tuned to?</legend>
+
+            <label class="jc-radio">
+              <input type="radio" name="targetMode" id="modeGeneral" value="general" checked />
+              <span><b>General advice</b><span class="jc-radio-sub">Any resume, no job in mind.</span></span>
+            </label>
+
+            <label class="jc-radio">
+              <input type="radio" name="targetMode" id="modeApplication" value="application" />
+              <span><b>For one of my applied jobs</b><span class="jc-radio-sub">Uses the job you applied to.</span></span>
+            </label>
+            <div class="jc-target-body" id="appPickerWrap" hidden>
+              <label class="ms-sr" for="coachApp">Pick an application</label>
+              <select class="input" id="coachApp">
+                <option value="">Choose one of your applications…</option>
+              </select>
+              <p class="jc-hint" id="appPickerHint" hidden></p>
+            </div>
+
+            <label class="jc-radio">
+              <input type="radio" name="targetMode" id="modePaste" value="paste" />
+              <span><b>For a job I paste</b><span class="jc-radio-sub">Paste any description; we read it the same way Check a job does.</span></span>
+            </label>
+            <div class="jc-target-body" id="pasteWrap" hidden>
+              <label class="ms-sr" for="coachJd">Paste the job description</label>
+              <textarea class="input jc-textarea" id="coachJd" rows="8"
+                        aria-describedby="coachJdHint"
+                        placeholder="Copy the whole posting — responsibilities and requirements."
+                        maxlength="8000"></textarea>
+              <div class="jc-actions jc-actions-tight">
+                <span class="jc-counter" id="coachJdCounter" aria-live="polite">0 / 8000</span>
+              </div>
+              <p class="jc-hint" id="coachJdHint">The same limit as Check a job. Only the skills are read; the text is not stored.</p>
+            </div>
+          </fieldset>
+
+          <div class="jc-actions">
+            <span class="jc-counter" id="coachRuns" aria-live="polite"></span>
+            <button class="btn primary" id="coachBtn" type="button">Coach my resume</button>
+          </div>
+
+          <div class="jc-sub-actions">
+            <button class="btn secondary" id="coachClearBtn" type="button">Clear</button>
+          </div>
+
+          <div class="jc-error" id="coachError" role="alert" hidden></div>
+        </section>
+      </div>
+
+      <!-- --------------------------------------------------------- result -->
+      <div class="jc-col-result">
+        <div id="coachLive" aria-live="polite" class="jc-live">
+
+          <div class="jc-loading" id="coachLoading" hidden>
+            <div class="jc-skel" aria-hidden="true">
+              <div class="jc-skel-bar jc-skel-70"></div>
+              <div class="jc-skel-bar jc-skel-90"></div>
+              <div class="jc-skel-bar jc-skel-45"></div>
+              <div style="margin-top:16px;">
+                <span class="jc-skel-bar jc-skel-chip"></span>
+                <span class="jc-skel-bar jc-skel-chip"></span>
+                <span class="jc-skel-bar jc-skel-chip"></span>
+              </div>
+              <div class="jc-skel-bar jc-skel-90"></div>
+              <div class="jc-skel-bar jc-skel-70"></div>
+            </div>
+            <p class="jc-load-step" id="coachLoadStep">Reading your resume…</p>
+            <p class="jc-load-fine">This can take up to 20 seconds.</p>
+          </div>
+
+          <section class="jc-result coach-result" id="coachResult" hidden>
+            <!-- badge + what this was tuned to -->
+            <div class="coach-top">
+              <span class="coach-badge" id="coachBadge">Quick checks</span>
+              <span class="coach-target" id="coachTargetLine" hidden></span>
+            </div>
+            <p class="coach-note" id="coachNote" hidden></p>
+
+            <!-- 1. summary -->
+            <div class="coach-summary" id="coachSummary"></div>
+
+            <!-- 2. strengths -->
+            <section class="jc-sec coach-sec" id="coachStrengthsWrap">
+              <h3>What is already working</h3>
+              <ul class="coach-strengths" id="coachStrengths"></ul>
+            </section>
+
+            <!-- 3. fixes, grouped by priority -->
+            <section class="jc-sec coach-sec" id="coachFixesWrap">
+              <h3>What to fix</h3>
+              <div id="coachFixes"></div>
+            </section>
+
+            <!-- 4. before -> after -->
+            <section class="jc-sec coach-sec" id="coachRewritesWrap">
+              <h3>Lines you could sharpen</h3>
+              <p class="coach-sub">Left is what your resume says. Right is a stronger version —
+                copy it only if it is still true about you.</p>
+              <div id="coachRewrites"></div>
+            </section>
+
+            <!-- 5. missing keywords -->
+            <section class="jc-sec coach-sec" id="coachKeywordsWrap" hidden>
+              <h3>Skills this job asks for that your resume does not show</h3>
+              <p class="coach-keyword-note">Add only if you really have this.</p>
+              <div class="coach-keywords" id="coachKeywords"></div>
+            </section>
+
+            <p class="coach-foot" id="coachFoot"></p>
+          </section>
+
+          <!-- empty states -->
+          <div class="jc-empty" id="coachEmptyState">
+            <h3 style="margin: 0 0 8px;">Your tips will appear here</h3>
+            <p class="muted" style="margin: 0;">Pick a target and press “Coach my resume”.
+              The advice is about your resume; it never changes your score.</p>
+          </div>
+
+          <div class="jc-empty" id="coachNoResume" hidden>
+            <h3 style="margin: 0 0 8px;">Upload a resume first</h3>
+            <p class="muted" style="margin: 0 0 12px;">The coach reads the resume on your
+              profile. There is nothing there yet.</p>
+            <a class="btn primary" href="/pages/seeker-resume.html">Upload a resume</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/app.js"></script>
+  <script>
+    document.getElementById('logoutBtn').addEventListener('click', async (e) => {
+      e.preventDefault();
+      await api.post('/api/auth/logout', {});
+      window.location.href = '/';
+    });
+
+    const $ = (id) => document.getElementById(id);
+
+    // Overwritten from /coach/limits on load. The literal is a fallback only, so
+    // the counter still works if that call fails — the server enforces the truth.
+    let MAX_JD = 8000;
+    let RUNS_PER_HOUR = 6;
+    let busy = false;
+    let targetsLoaded = false;
+
+    const LOAD_STEPS = [
+      'Reading your resume…',
+      'Finding what to improve…',
+      'Writing tips…'
+    ];
+    let loadTimer = null;
+
+    // ------------------------------------------------------------- errors
+
+    function showError(msg, opts) {
+      const el = $('coachError');
+      if (opts && opts.login) {
+        el.innerHTML = escapeHtml(msg) + ' <a href="/">Log in again</a>';
+      } else {
+        el.textContent = msg;
+      }
+      el.hidden = false;
+    }
+    function clearError() {
+      $('coachError').textContent = '';
+      $('coachError').hidden = true;
+    }
+
+    /** 400 / 401 / 403 / 404 / 429 / 500 all say something a person can act on. */
+    function friendlyMessage(err) {
+      const msg = (err && err.message) ? String(err.message) : '';
+      const status = (err && err.status) ? err.status : 0;
+      if (status === 401 || /not authenticated/i.test(msg)) {
+        return { text: 'Your session timed out. Log in again to use the coach.', login: true };
+      }
+      if (status === 403 || /requires role/i.test(msg)) {
+        return { text: 'The resume coach is a job-seeker feature.' };
+      }
+      if (status === 429) {
+        return { text: msg || ('You have run the coach ' + RUNS_PER_HOUR
+          + ' times this hour. Try again later — the count resets an hour after your first run.') };
+      }
+      if (status === 404) {
+        return { text: msg || 'That application was not found. Pick another one.' };
+      }
+      if (/upload your resume/i.test(msg)) {
+        // Handled by the dedicated empty state; keep this text as a fallback.
+        return { text: msg };
+      }
+      if (!msg) return { text: 'Something went wrong. Please try again.' };
+      return { text: msg };
+    }
+
+    // ------------------------------------------------------------ loading
+
+    function startLoading() {
+      $('coachLoading').hidden = false;
+      $('coachEmptyState').hidden = true;
+      $('coachNoResume').hidden = true;
+      $('coachResult').hidden = true;
+      let i = 0;
+      $('coachLoadStep').textContent = LOAD_STEPS[0];
+      const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduced) return;
+      loadTimer = setInterval(() => {
+        i = Math.min(i + 1, LOAD_STEPS.length - 1);
+        $('coachLoadStep').textContent = LOAD_STEPS[i];
+      }, 2500);
+    }
+    function stopLoading() {
+      if (loadTimer) { clearInterval(loadTimer); loadTimer = null; }
+      $('coachLoading').hidden = true;
+    }
+
+    // ------------------------------------------------------- target picker
+
+    function currentMode() {
+      if ($('modeApplication').checked) return 'application';
+      if ($('modePaste').checked) return 'paste';
+      return 'general';
+    }
+
+    function updateMode() {
+      const mode = currentMode();
+      $('appPickerWrap').hidden = mode !== 'application';
+      $('pasteWrap').hidden = mode !== 'paste';
+      clearError();
+      if (mode === 'application' && !targetsLoaded) loadTargets();
+      if (mode === 'paste') { updateJdCounter(); }
+      updateRunsLine();
+    }
+
+    function updateJdCounter() {
+      const n = ($('coachJd').value || '').length;
+      const el = $('coachJdCounter');
+      el.textContent = n.toLocaleString() + ' / ' + MAX_JD;
+      el.classList.toggle('jc-over', n >= MAX_JD);
+      $('coachBtn').disabled = busy || n >= MAX_JD;
+    }
+
+    async function loadLimits() {
+      try {
+        const lim = (await api.get('/api/seeker/coach/limits', { quiet: true })).data || {};
+        if (Number.isFinite(lim.maxJdChars)) {
+          MAX_JD = lim.maxJdChars;
+          $('coachJd').maxLength = MAX_JD;
+        }
+        if (Number.isFinite(lim.runsPerHour)) RUNS_PER_HOUR = lim.runsPerHour;
+        updateJdCounter();
+        updateRunsLine();
+      } catch (_) {
+        // The fallback numbers stand; the server enforces the real limits.
+      }
+    }
+
+    function updateRunsLine() {
+      const el = $('coachRuns');
+      if (!el) return;
+      el.textContent = RUNS_PER_HOUR + ' runs an hour';
+    }
+
+    async function loadTargets() {
+      const sel = $('coachApp');
+      try {
+        const rows = (await api.get('/api/seeker/coach/targets', { quiet: true })).data || [];
+        targetsLoaded = true;
+        if (!rows.length) {
+          sel.innerHTML = '<option value="">No applications yet</option>';
+          sel.disabled = true;
+          $('appPickerHint').textContent = 'You have not applied to anything yet. '
+            + 'Try general advice or paste a job instead.';
+          $('appPickerHint').hidden = false;
+          return;
+        }
+        sel.innerHTML = '<option value="">Choose one of your applications…</option>'
+          + rows.map(r => '<option value="' + escapeHtml(String(r.applicationId)) + '">'
+            + escapeHtml(r.title || 'Untitled job')
+            + (r.status ? ' — ' + escapeHtml(String(r.status).toLowerCase().replace(/_/g, ' ')) : '')
+            + '</option>').join('');
+      } catch (err) {
+        sel.innerHTML = '<option value="">Could not load your applications</option>';
+        $('appPickerHint').textContent = err.message || 'Try again in a moment.';
+        $('appPickerHint').hidden = false;
+      }
+    }
+
+    // -------------------------------------------------------------- the run
+
+    async function runCoach() {
+      if (busy) return;
+      const mode = currentMode();
+      const body = {};
+      if (mode === 'application') {
+        const id = $('coachApp').value;
+        if (!id) {
+          showError('Pick one of your applications first.');
+          $('coachApp').focus();
+          return;
+        }
+        body.applicationId = id;
+      } else if (mode === 'paste') {
+        const jd = ($('coachJd').value || '').trim();
+        if (jd.length < 80) {
+          showError('That is too short to be a job description. Paste at least 80 characters.');
+          $('coachJd').focus();
+          return;
+        }
+        if (jd.length > MAX_JD) {
+          showError('That is too long. Paste at most ' + MAX_JD.toLocaleString() + ' characters.');
+          $('coachJd').focus();
+          return;
+        }
+        body.jdText = jd;
+      }
+      // mode === 'general' sends neither field, which is the server's default.
+
+      clearError();
+      busy = true;
+      $('coachBtn').disabled = true;
+      startLoading();
+      try {
+        // quiet: the page says what went wrong inline; a toast on top of it is the
+        // duplicate popup this page must never show.
+        const r = (await api.post('/api/seeker/coach', body, { quiet: true })).data;
+        renderResult(r);
+        loadLimits();
+      } catch (err) {
+        stopLoading();
+        if ($('coachResult').hidden) $('coachEmptyState').hidden = false;
+        if (/upload your resume/i.test(String(err && err.message || ''))) {
+          showNoResume();
+        } else {
+          const f = friendlyMessage(err);
+          showError(f.text, f);
+        }
+      } finally {
+        busy = false;
+        $('coachBtn').disabled = ($('coachJd').value || '').length >= MAX_JD && currentMode() === 'paste';
+        updateJdCounter();
+      }
+    }
+
+    function showNoResume() {
+      $('coachNoResume').hidden = false;
+      $('coachEmptyState').hidden = true;
+      $('coachResult').hidden = true;
+      $('coachBtn').disabled = true;
+    }
+
+    // ------------------------------------------------------------ rendering
+
+    const PRIORITY_ORDER = ['high', 'medium', 'low'];
+    const PRIORITY_LABEL = { high: 'Fix before you apply', medium: 'Worth fixing', low: 'Nice to have' };
+
+    function renderResult(r) {
+      $('coachEmptyState').hidden = true;
+      $('coachNoResume').hidden = true;
+      $('coachResult').hidden = false;
+
+      // badge
+      const badge = $('coachBadge');
+      const isAi = r.source === 'ai';
+      badge.textContent = isAi ? 'AI tips' : 'Quick checks';
+      badge.className = 'coach-badge ' + (isAi ? 'coach-badge-ai' : 'coach-badge-rules');
+
+      // what it was tuned to
+      const target = $('coachTargetLine');
+      if (r.targetTitle) {
+        target.textContent = 'Tuned to: ' + r.targetTitle;
+        target.hidden = false;
+      } else {
+        target.hidden = true;
+      }
+
+      // the friendly note when the AI was not used
+      const note = $('coachNote');
+      if (r.note) {
+        note.textContent = r.note;
+        note.hidden = false;
+      } else {
+        note.textContent = '';
+        note.hidden = true;
+      }
+
+      // 1. summary
+      $('coachSummary').textContent = r.summary || '';
+
+      // 2. strengths
+      const strengths = r.strengths || [];
+      $('coachStrengths').innerHTML = strengths
+        .map(s => '<li>' + escapeHtml(s) + '</li>').join('');
+      $('coachStrengthsWrap').hidden = strengths.length === 0;
+
+      // 3. fixes grouped by priority
+      const fixes = r.fixes || [];
+      $('coachFixes').innerHTML = PRIORITY_ORDER.map(p => {
+        const group = fixes.filter(f => f.priority === p);
+        if (!group.length) return '';
+        return '<div class="coach-group coach-group-' + p + '">'
+          + '<h4 class="coach-group-head">' + PRIORITY_LABEL[p]
+          + ' <span class="coach-group-count">' + group.length + '</span></h4>'
+          + group.map(f => fixHtml(f)).join('')
+          + '</div>';
+      }).join('');
+      $('coachFixesWrap').hidden = fixes.length === 0;
+
+      // 4. rewrites
+      const rewrites = r.bulletRewrites || [];
+      $('coachRewrites').innerHTML = rewrites.map((w, i) => rewriteHtml(w, i)).join('');
+      $('coachRewritesWrap').hidden = rewrites.length === 0;
+      wireCopyButtons();
+
+      // 5. missing keywords
+      const kws = r.missingKeywords || [];
+      $('coachKeywords').innerHTML = kws
+        .map(k => '<span class="chip coach-chip">' + escapeHtml(k) + '</span>').join('');
+      $('coachKeywordsWrap').hidden = kws.length === 0;
+
+      // footer: the promise, said once
+      $('coachFoot').textContent = 'This is advice only — your scores are unchanged.';
+      if (r.generatedAt) {
+        const when = formatDate(r.generatedAt);
+        if (when) $('coachFoot').textContent += ' Written ' + when + '.';
+      }
+
+      // Focus the summary so a screen reader announces the new advice.
+      $('coachSummary').setAttribute('tabindex', '-1');
+      $('coachSummary').focus({ preventScroll: true });
+      updateColumnFit();
+      revealResult();
+    }
+
+    function fixHtml(f) {
+      return '<div class="coach-fix">'
+        + '<div class="coach-fix-head"><span class="coach-sec-tag">' + escapeHtml(f.section) + '</span></div>'
+        + '<p class="coach-issue">' + escapeHtml(f.issue) + '</p>'
+        + '<p class="coach-suggestion">' + escapeHtml(f.suggestion) + '</p>'
+        + '</div>';
+    }
+
+    function rewriteHtml(w, i) {
+      return '<div class="coach-rewrite">'
+        + '<div class="coach-before">'
+        +   '<span class="coach-side-label">Before</span>'
+        +   '<p>' + escapeHtml(w.original) + '</p>'
+        + '</div>'
+        + '<div class="coach-arrow" aria-hidden="true">→</div>'
+        + '<div class="coach-after">'
+        +   '<span class="coach-side-label">After</span>'
+        +   '<p id="after-' + i + '">' + escapeHtml(w.improved) + '</p>'
+        +   '<button class="btn secondary coach-copy" type="button" data-target="after-' + i + '">Copy</button>'
+        + '</div>'
+        + (w.why ? '<p class="coach-why">' + escapeHtml(w.why) + '</p>' : '')
+        + '</div>';
+    }
+
+    /** Copy the "After" text. Clipboard may be unavailable; say so rather than fail silently. */
+    function wireCopyButtons() {
+      document.querySelectorAll('.coach-copy').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const el = document.getElementById(btn.dataset.target);
+          const text = el ? el.textContent : '';
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              await navigator.clipboard.writeText(text);
+            } else {
+              // Older browsers: select the text so Ctrl+C works.
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              const sel = window.getSelection();
+              sel.removeAllRanges();
+              sel.addRange(range);
+            }
+            const wasText = btn.textContent;
+            btn.textContent = 'Copied';
+            setTimeout(() => { btn.textContent = wasText; }, 1600);
+          } catch (_) {
+            btn.textContent = 'Press Ctrl+C';
+            setTimeout(() => { btn.textContent = 'Copy'; }, 1600);
+          }
+        });
+      });
+    }
+
+    function formatDate(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return '';
+      return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+    }
+
+    // ------------------------------------------------------- layout behaviour
+
+    const NARROW_MAX = 999;
+
+    function isNarrow() {
+      return window.innerWidth <= NARROW_MAX;
+    }
+
+    /**
+     * Sticky only when the column fits the viewport. Same rule as Check a job:
+     * a sticky block taller than the screen can never scroll its own bottom into
+     * view, so it falls back to a normal static block instead.
+     */
+    function updateColumnFit() {
+      const col = document.querySelector('.jc-col-result');
+      if (!col) return;
+      if (isNarrow()) {
+        col.classList.remove('jc-col-tall');
+        return;
+      }
+      const available = window.innerHeight - 84 - 20;
+      col.classList.toggle('jc-col-tall', col.scrollHeight > available);
+    }
+
+    /** Bring the advice into view on narrow screens, where it sits below the form. */
+    function revealResult() {
+      if (!isNarrow()) return;
+      const target = $('coachResult');
+      if (!target || target.hidden) return;
+      const reduced = window.matchMedia
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+      }
+    }
+
+    // ---------------------------------------------------------------- wiring
+
+    document.querySelectorAll('input[name="targetMode"]').forEach(r => {
+      r.addEventListener('change', () => {
+        updateMode();
+        if (currentMode() === 'application') $('coachApp').focus();
+        if (currentMode() === 'paste') $('coachJd').focus();
+      });
+    });
+
+    $('coachJd').addEventListener('input', () => { updateJdCounter(); updateRunsLine(); });
+
+    $('coachBtn').addEventListener('click', runCoach);
+
+    $('coachClearBtn').addEventListener('click', () => {
+      $('modeGeneral').checked = true;
+      $('coachJd').value = '';
+      $('coachApp').value = '';
+      $('coachResult').hidden = true;
+      $('coachEmptyState').hidden = false;
+      $('coachNoResume').hidden = true;
+      $('coachError').hidden = true;
+      $('coachBtn').disabled = false;
+      updateMode();
+      updateColumnFit();
+      $('coachBtn').focus();
+    });
+
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(updateColumnFit, 150);
+    });
+
+    /** Who am I coaching? The file name comes from the same endpoint the page uses. */
+    async function loadResumeName() {
+      try {
+        const r = (await api.get('/api/seeker/resumes', { quiet: true })).data;
+        const list = Array.isArray(r) ? r : (r && r.versions) || [];
+        const current = list.length ? list[0] : null;
+        if (!current) {
+          showNoResume();
+          return;
+        }
+        const name = current.originalFileName || current.versionLabel || 'your current resume';
+        $('coachFileName').textContent = name;
+        $('coachBtn').disabled = false;
+      } catch (_) {
+        $('coachFileName').textContent = 'your current resume';
+      }
+    }
+
+    loadLimits();
+    updateMode();
+    updateJdCounter();
+    loadResumeName();
+    updateColumnFit();
+  </script>
+</body>
+</html>
