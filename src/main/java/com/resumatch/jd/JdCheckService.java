@@ -439,7 +439,7 @@ public class JdCheckService {
      * the seeker would have typed anyway. Falls back to {@link ParsedJob#UNTITLED}
      * only when the text has no usable line at all.</p>
      */
-    static String titleFromText(String jdText) {
+    public static String titleFromText(String jdText) {
         if (jdText == null) {
             return ParsedJob.UNTITLED;
         }
